@@ -132,6 +132,21 @@
       candidates: []
     },
 
+    // LiveMonitor 即時行情狀態
+    marketMonitor: {
+      symbol: "BTC",
+      interval: "1m",
+      marketType: "crypto",
+      klines: [],
+      ws: null,
+      lastWsRenderMs: 0,
+      sourceLabel: "",
+      latestPriceUsd: 0,
+      latestPriceTwd: 0,
+      changePct: 0,
+      quoteTimeStr: ""
+    },
+
     // ECharts 實例快取
     charts: {},
     snapshotTimer: null,
@@ -948,6 +963,7 @@
     "/goals",
     "/insights",
     "/projection",
+    "/market",
     "/settings"
   ]);
 
@@ -979,6 +995,7 @@
       "/goals": "view-goals",
       "/insights": "view-insights",
       "/projection": "view-projection",
+      "/market": "view-market",
       "/settings": "view-settings"
     };
 
@@ -986,6 +1003,12 @@
       const sec = document.getElementById(viewMap[r]);
       if (sec) sec.hidden = r !== route;
     });
+
+    if (route !== "/market") {
+      closeMarketWebSocket();
+    } else if (!state.marketMonitor.klines.length && !state.marketMonitor.ws) {
+      loadMarketMonitor(state.marketMonitor.symbol, state.marketMonitor.interval);
+    }
 
     const moreRoutes = ["/settings", "/budget", "/goals", "/insights", "/projection"];
     document.querySelectorAll(".nav-item").forEach(function (a) {
@@ -3064,7 +3087,358 @@
     });
   }
 
-  /* ==================== 10. 設定與分類管理渲染 (#/settings) ==================== */
+  /* ==================== 10. 即時行情與技術風險監控 (#/market — LiveMonitor 邏輯) ==================== */
+  function closeMarketWebSocket() {
+    if (state.marketMonitor.ws) {
+      try {
+        state.marketMonitor.ws.close();
+      } catch (_) {}
+      state.marketMonitor.ws = null;
+    }
+  }
+
+  function setMarketLiveBadge(text, isLive) {
+    const badge = document.getElementById("market-live-badge");
+    if (!badge) return;
+    badge.textContent = text;
+    badge.className = "status-pill " + (isLive ? "status-pill--online" : "status-pill--offline");
+  }
+
+  async function loadMarketMonitor(rawSymbol, interval) {
+    closeMarketWebSocket();
+    const sym = String(rawSymbol || "BTC").trim().toUpperCase();
+    const tf = interval || "1m";
+    state.marketMonitor.symbol = sym;
+    state.marketMonitor.interval = tf;
+    state.marketMonitor.klines = [];
+
+    const inp = document.getElementById("market-symbol-input");
+    if (inp) inp.value = sym;
+    const sel = document.getElementById("market-interval-select");
+    if (sel) sel.value = tf;
+
+    const usdTwdRate = (state.fxRates.USD_TWD && Number(state.fxRates.USD_TWD.rate)) || 32.5;
+    const isCrypto = /^(BTC|ETH|SOL|BNB|XRP|ADA|DOGE)$/.test(sym) || /USDT$/.test(sym);
+    const isFx = /^(USDTWD|JPYTWD)$/.test(sym);
+
+    setMarketLiveBadge("載入中…", false);
+    const applyBtn = document.getElementById("btn-apply-quote-to-portfolio");
+    if (applyBtn) applyBtn.hidden = true;
+
+    if (isCrypto) {
+      const pair = /USDT$/.test(sym) ? sym : sym + "USDT";
+      const baseSym = pair.replace(/USDT$/, "");
+      state.marketMonitor.marketType = "crypto";
+      state.marketMonitor.sourceLabel = "Binance Public API（" + pair + "）";
+
+      try {
+        const url =
+          "https://data-api.binance.vision/api/v3/klines?symbol=" +
+          encodeURIComponent(pair) +
+          "&interval=" +
+          encodeURIComponent(tf) +
+          "&limit=180";
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const rows = await res.json();
+        const klines = rows.map(function (r) {
+          return {
+            timeMs: Number(r[0]),
+            open: Number(r[1]),
+            high: Number(r[2]),
+            low: Number(r[3]),
+            close: Number(r[4]),
+            volume: Number(r[5])
+          };
+        });
+        state.marketMonitor.klines = klines;
+        if (klines.length > 0) {
+          const firstOpen = klines[0].open;
+          const lastClose = klines[klines.length - 1].close;
+          state.marketMonitor.latestPriceUsd = lastClose;
+          state.marketMonitor.latestPriceTwd = Math.round(lastClose * usdTwdRate);
+          state.marketMonitor.changePct = firstOpen > 0 ? ((lastClose - firstOpen) / firstOpen) * 100 : 0;
+          state.marketMonitor.quoteTimeStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+          if (applyBtn) {
+            applyBtn.dataset.applySym = baseSym;
+            applyBtn.hidden = false;
+          }
+        }
+        renderMarketView();
+        startBinanceKlineStream(pair, tf, usdTwdRate);
+      } catch (err) {
+        setMarketLiveBadge("連線失敗", false);
+        document.getElementById("market-quote-meta").textContent =
+          "無法取得 Binance 行情：" + (err && err.message ? err.message : "網路異常");
+      }
+      return;
+    }
+
+    if (isFx) {
+      state.marketMonitor.marketType = "fx";
+      state.marketMonitor.sourceLabel = "ExchangeRate OpenAPI（" + sym + "）";
+      try {
+        const res = await fetch("https://open.er-api.com/v6/latest/TWD");
+        const json = await res.json();
+        const rate =
+          sym === "USDTWD"
+            ? 1 / Number(json.rates.USD)
+            : 1 / Number(json.rates.JPY);
+        state.marketMonitor.latestPriceUsd = 0;
+        state.marketMonitor.latestPriceTwd = rate;
+        state.marketMonitor.changePct = 0;
+        state.marketMonitor.quoteTimeStr = (json.time_last_update_utc || "").slice(0, 16);
+        setMarketLiveBadge("最新參考匯率", true);
+        renderMarketFxOrStockSummary(sym, rate.toFixed(sym === "JPYTWD" ? 4 : 3) + " TWD");
+      } catch (err) {
+        setMarketLiveBadge("查詢失敗", false);
+      }
+      return;
+    }
+
+    // 台股／ETF：優先從已同步之 Firestore marketPrices 讀取收盤價（確保零 CORS 問題與 N4 來源標示）
+    state.marketMonitor.marketType = "tw";
+    const mp = state.marketPrices[sym];
+    if (mp && Number(mp.close) > 0) {
+      state.marketMonitor.sourceLabel = (mp.source || "TWSE/TPEx") + "（" + sym + "）";
+      state.marketMonitor.latestPriceTwd = Number(mp.close);
+      state.marketMonitor.quoteTimeStr = mp.priceDate || "--";
+      setMarketLiveBadge("雲端每日收盤價", true);
+      renderMarketFxOrStockSummary(sym + " " + (mp.name || ""), formatTwd(mp.close, false));
+    } else {
+      state.marketMonitor.sourceLabel = "台股／ETF（" + sym + "）";
+      setMarketLiveBadge("尚無該檔雲端報價", false);
+      renderMarketFxOrStockSummary(
+        sym,
+        "尚無雲端收盤價（請先於投資組合新增該標的並觸發每日 15:30 收盤價同步）"
+      );
+    }
+  }
+
+  function startBinanceKlineStream(pair, interval, usdTwdRate) {
+    closeMarketWebSocket();
+    const wsUrl =
+      "wss://stream.binance.com:9443/ws/" +
+      pair.toLowerCase() +
+      "@kline_" +
+      interval;
+    try {
+      const ws = new WebSocket(wsUrl);
+      state.marketMonitor.ws = ws;
+      ws.onopen = function () {
+        setMarketLiveBadge("🟢 即時推播中 (WS)", true);
+      };
+      ws.onmessage = function (ev) {
+        const msg = JSON.parse(ev.data);
+        if (!msg || !msg.k) return;
+        const k = msg.k;
+        const bar = {
+          timeMs: Number(k.t),
+          open: Number(k.o),
+          high: Number(k.h),
+          low: Number(k.l),
+          close: Number(k.c),
+          volume: Number(k.v)
+        };
+        const arr = state.marketMonitor.klines;
+        if (arr.length > 0 && arr[arr.length - 1].timeMs === bar.timeMs) {
+          arr[arr.length - 1] = bar;
+        } else {
+          arr.push(bar);
+          if (arr.length > 180) arr.shift();
+        }
+        if (arr.length > 0) {
+          const firstOpen = arr[0].open;
+          state.marketMonitor.latestPriceUsd = bar.close;
+          state.marketMonitor.latestPriceTwd = Math.round(bar.close * usdTwdRate);
+          state.marketMonitor.changePct = firstOpen > 0 ? ((bar.close - firstOpen) / firstOpen) * 100 : 0;
+          state.marketMonitor.quoteTimeStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+        }
+        const now = Date.now();
+        if (now - state.marketMonitor.lastWsRenderMs > 700) {
+          state.marketMonitor.lastWsRenderMs = now;
+          if (state.route === "/market") renderMarketView();
+        }
+      };
+      ws.onerror = function () {
+        setMarketLiveBadge("即時連線中斷", false);
+      };
+    } catch (_) {
+      setMarketLiveBadge("REST 快照", true);
+    }
+  }
+
+  function renderMarketFxOrStockSummary(title, displayPrice) {
+    document.getElementById("market-source-label").textContent =
+      "資料來源：" + state.marketMonitor.sourceLabel;
+    document.getElementById("market-quote-price").textContent = displayPrice;
+    document.getElementById("market-quote-change").textContent = title;
+    document.getElementById("market-quote-change").className = "delta-badge";
+    document.getElementById("market-quote-meta").textContent =
+      "資料日期／時間：" + (state.marketMonitor.quoteTimeStr || "--") + "（日線圖與即時串流目前支援 Crypto；台股採每日 15:30 TWSE/TPEx 收盤同步）";
+
+    const chart = getOrCreateChart("chart-market-kline");
+    if (chart) chart.clear();
+    ["market-risk-vol", "market-risk-var", "market-risk-mdd", "market-risk-atr-rsi"].forEach(function (id) {
+      document.getElementById(id).textContent = "--";
+    });
+    document.getElementById("market-risk-ma-state").textContent = "Crypto 標的支援完整即時 K 線與技術指標";
+  }
+
+  function renderMarketView() {
+    const mm = state.marketMonitor;
+    if (mm.marketType !== "crypto" || mm.klines.length === 0) return;
+
+    document.getElementById("market-source-label").textContent = "資料來源：" + mm.sourceLabel;
+    document.getElementById("market-quote-price").textContent =
+      "US$ " +
+      mm.latestPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 }) +
+      "（≈ " +
+      formatTwd(mm.latestPriceTwd, false) +
+      "）";
+    const chgEl = document.getElementById("market-quote-change");
+    chgEl.textContent = "區間漲跌 " + formatPct(mm.changePct, true);
+    chgEl.className = "delta-badge " + (mm.changePct > 0 ? "is-pos" : mm.changePct < 0 ? "is-neg" : "");
+    document.getElementById("market-quote-meta").textContent =
+      "最新推播時間：" + mm.quoteTimeStr + " · K 棒週期：" + mm.interval;
+
+    const analytics = Engine.computeMarketAnalytics(mm.klines, mm.interval);
+    const risk = analytics.risk;
+    if (risk) {
+      document.getElementById("market-risk-vol").textContent =
+        risk.annualizedVolPct !== null ? risk.annualizedVolPct.toFixed(1) + "%" : "--";
+      document.getElementById("market-risk-var").textContent =
+        risk.var95Pct !== null ? "-" + risk.var95Pct.toFixed(2) + "%" : "--";
+      document.getElementById("market-risk-mdd").textContent =
+        risk.maxDrawdownPct !== null ? "-" + risk.maxDrawdownPct.toFixed(2) + "%" : "--";
+      document.getElementById("market-risk-atr-rsi").textContent =
+        (risk.atr14Pct !== null ? risk.atr14Pct.toFixed(2) + "%" : "--") +
+        " ／ " +
+        (risk.latestRsi14 !== null ? risk.latestRsi14.toFixed(1) : "--");
+      document.getElementById("market-risk-ma-state").textContent =
+        "MA20: " +
+        (risk.latestMa20 !== null ? risk.latestMa20.toFixed(1) : "--") +
+        "｜MA60: " +
+        (risk.latestMa60 !== null ? risk.latestMa60.toFixed(1) : "--");
+    }
+
+    renderMarketKlineChart(mm.klines, analytics);
+  }
+
+  function renderMarketKlineChart(klines, analytics) {
+    const chart = getOrCreateChart("chart-market-kline");
+    if (!chart) return;
+
+    const sliceStart = Math.max(0, klines.length - 120);
+    const bars = klines.slice(sliceStart);
+    const ma20 = analytics.ma20.slice(sliceStart);
+    const ma60 = analytics.ma60.slice(sliceStart);
+    const rsi14 = analytics.rsi14.slice(sliceStart);
+    const macdLine = analytics.macdLine.slice(sliceStart);
+    const macdSig = analytics.macdSignal.slice(sliceStart);
+    const macdHist = analytics.macdHist.slice(sliceStart);
+
+    const times = bars.map(function (b) {
+      const d = new Date(b.timeMs);
+      return state.marketMonitor.interval === "1d"
+        ? d.toISOString().slice(0, 10)
+        : d.toLocaleTimeString("zh-TW", { hour12: false, hour: "2-digit", minute: "2-digit" });
+    });
+    const ohlc = bars.map(function (b) {
+      return [b.open, b.close, b.low, b.high];
+    });
+
+    const isTw = state.gainScheme !== "intl";
+    const upColor = isTw ? "#be123c" : "#15803d";
+    const downColor = isTw ? "#15803d" : "#be123c";
+    const textColor = getChartTextColor();
+
+    chart.setOption({
+      animation: false,
+      tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
+      grid: [
+        { left: 56, right: 18, top: 24, height: "46%" },
+        { left: 56, right: 18, top: "57%", height: "16%" },
+        { left: 56, right: 18, top: "79%", height: "16%" }
+      ],
+      xAxis: [
+        { type: "category", data: times, boundaryGap: true, axisLabel: { show: false } },
+        { type: "category", gridIndex: 1, data: times, axisLabel: { show: false } },
+        { type: "category", gridIndex: 2, data: times, axisLabel: { color: textColor } }
+      ],
+      yAxis: [
+        { scale: true, axisLabel: { color: textColor }, splitLine: { lineStyle: { opacity: 0.14 } } },
+        { gridIndex: 1, min: 0, max: 100, splitNumber: 2, axisLabel: { color: textColor } },
+        { gridIndex: 2, splitNumber: 2, axisLabel: { color: textColor } }
+      ],
+      series: [
+        {
+          name: "K線",
+          type: "candlestick",
+          data: ohlc,
+          itemStyle: { color: upColor, color0: downColor, borderColor: upColor, borderColor0: downColor }
+        },
+        {
+          name: "MA20",
+          type: "line",
+          data: ma20,
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.5, color: "#f59e0b" }
+        },
+        {
+          name: "MA60",
+          type: "line",
+          data: ma60,
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.5, color: "#2563eb" }
+        },
+        {
+          name: "RSI(14)",
+          type: "line",
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          data: rsi14,
+          showSymbol: false,
+          lineStyle: { width: 1.5, color: "#7c3aed" }
+        },
+        {
+          name: "MACD柱",
+          type: "bar",
+          xAxisIndex: 2,
+          yAxisIndex: 2,
+          data: macdHist.map(function (v) {
+            return {
+              value: v,
+              itemStyle: { color: v >= 0 ? upColor : downColor }
+            };
+          })
+        },
+        {
+          name: "MACD",
+          type: "line",
+          xAxisIndex: 2,
+          yAxisIndex: 2,
+          data: macdLine,
+          showSymbol: false,
+          lineStyle: { width: 1.2, color: "#0284c7" }
+        },
+        {
+          name: "Signal",
+          type: "line",
+          xAxisIndex: 2,
+          yAxisIndex: 2,
+          data: macdSig,
+          showSymbol: false,
+          lineStyle: { width: 1.2, color: "#f59e0b" }
+        }
+      ]
+    });
+  }
+
+  /* ==================== 11. 設定與分類管理渲染 (#/settings) ==================== */
   function renderSettingsPage() {
     const fxEl = document.getElementById("settings-fx-summary");
     if (fxEl) {
@@ -5334,6 +5708,36 @@
       }
     );
     document.getElementById("btn-confirm-csv-import").addEventListener("click", executeCsvImport);
+
+    // LiveMonitor 即時行情監控事件
+    document.getElementById("form-market-query").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const sym = document.getElementById("market-symbol-input").value;
+      const tf = document.getElementById("market-interval-select").value;
+      loadMarketMonitor(sym, tf);
+    });
+    document.getElementById("market-interval-select").addEventListener("change", function (e) {
+      loadMarketMonitor(state.marketMonitor.symbol, e.target.value);
+    });
+    document.querySelectorAll("[data-market-preset]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        loadMarketMonitor(btn.dataset.marketPreset, state.marketMonitor.interval);
+      });
+    });
+    document.getElementById("btn-apply-quote-to-portfolio").addEventListener("click", function (e) {
+      const sym = e.target.dataset.applySym || state.marketMonitor.symbol;
+      const twdPrice = Math.round(state.marketMonitor.latestPriceTwd);
+      if (!sym || twdPrice <= 0) return;
+      state.marketPrices[sym] = {
+        name: SYMBOL_NAMES[sym] || sym,
+        close: twdPrice,
+        priceDate: getTaipeiTodayStr(),
+        source: "Binance Live (" + state.marketMonitor.quoteTimeStr + ")"
+      };
+      if (state.mode === "local") saveLocalStore();
+      renderAll();
+      showToast("已將 " + sym + " 即時市價（" + formatTwd(twdPrice, false) + "）套用至投資組合！");
+    });
   }
 
   /* ==================== PWA Service Worker 註冊 ==================== */

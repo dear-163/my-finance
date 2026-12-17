@@ -57,6 +57,10 @@
           <span class="nav-icon" aria-hidden="true">📈</span>
           <span>投資績效</span>
         </a>
+        <a href="#/market" class="nav-item" data-route="/market">
+          <span class="nav-icon" aria-hidden="true">📡</span>
+          <span>即時行情</span>
+        </a>
         <a href="#/budget" class="nav-item" data-route="/budget">
           <span class="nav-icon" aria-hidden="true">💳</span>
           <span>預算與週期</span>
@@ -456,6 +460,7 @@
             <p class="page-subtitle">所有報酬率與 XIRR 均由交易紀錄即時運算（移動平均成本法），點擊任一績效卡片或個股損益即可展開公式與來源</p>
           </div>
           <div class="header-btn-group">
+            <a href="#/market" class="btn btn-secondary">📡 即時行情監控</a>
             <button id="btn-open-add-trade" type="button" class="btn btn-primary">＋ 新增投資交易</button>
           </div>
         </div>
@@ -906,6 +911,103 @@
           <h2 class="card-title">未來淨資產實質購買力推估曲線</h2>
           <div id="chart-projection" class="chart-box" role="img" aria-label="未來財務三情境試算折線圖"></div>
           <p class="disclaimer-note">此為依您輸入假設的試算，不是預測，也不保證報酬。</p>
+        </div>
+      </section>
+
+      <!-- ==================== 12. 即時行情與技術風險監控 (#/market) ==================== -->
+      <section id="view-market" class="view-page" aria-labelledby="market-page-title" hidden>
+        <div class="mobile-subtabs mobile-subtabs--scroll" aria-label="投資與行情切換">
+          <a href="#/portfolio" class="subtab">投資績效</a>
+          <a href="#/market" class="subtab is-active">即時行情監控</a>
+          <a href="#/insights" class="subtab">風險健檢</a>
+        </div>
+
+        <div class="page-header">
+          <div>
+            <h1 id="market-page-title" class="page-title">即時行情與技術風險監控（LiveMonitor）</h1>
+            <p class="page-subtitle">Crypto 直連 Binance WebSocket 即時推播 K 線；計算 MA20／60、RSI(14)、MACD、ATR(14) 與 VaR 95%</p>
+          </div>
+          <span id="market-live-badge" class="status-pill">待命</span>
+        </div>
+
+        <!-- 查詢列與快捷標的 -->
+        <div class="card section-gap">
+          <form id="form-market-query" class="inline-add-form" style="margin-bottom:10px;" novalidate>
+            <input id="market-symbol-input" type="text" class="form-input" value="BTC" maxlength="16" placeholder="輸入代號，例如 BTC、ETH、SOL、USDTWD、0050" aria-label="行情代號">
+            <select id="market-interval-select" class="form-select form-select--auto" aria-label="K線週期">
+              <option value="1m">1 分鐘 (1m)</option>
+              <option value="5m">5 分鐘 (5m)</option>
+              <option value="15m">15 分鐘 (15m)</option>
+              <option value="1h">60 分鐘 (1h)</option>
+              <option value="1d">日線 (1d)</option>
+            </select>
+            <button type="submit" class="btn btn-primary">查詢行情</button>
+          </form>
+
+          <div class="subtotal-strip" style="margin-bottom:0;" aria-label="快速切換標的">
+            <button type="button" class="btn btn-secondary btn-sm" data-market-preset="BTC">BTC / USDT</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-market-preset="ETH">ETH / USDT</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-market-preset="SOL">SOL / USDT</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-market-preset="USDTWD">USD / TWD</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-market-preset="0050">0050 元大台灣50</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-market-preset="2330">2330 台積電</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-market-preset="00679B">00679B 美債20年</button>
+          </div>
+        </div>
+
+        <!-- 報價標頭與連動按鈕 -->
+        <div class="card section-gap">
+          <div class="toolbar-between">
+            <div>
+              <span id="market-source-label" class="eyebrow">資料來源：--</span>
+              <div class="networth-primary-row">
+                <strong id="market-quote-price" class="kpi-hero">--</strong>
+                <span id="market-quote-change" class="delta-badge">--</span>
+              </div>
+              <p id="market-quote-meta" class="muted-note">正在載入行情資訊…</p>
+            </div>
+            <div class="header-btn-group">
+              <button id="btn-apply-quote-to-portfolio" type="button" class="btn btn-primary btn-sm" hidden>
+                🔄 套用現價至我的投資組合
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- K 線、MA20/60、RSI(14)、MACD 聯動主圖 -->
+        <div class="card section-gap">
+          <div class="card-head">
+            <h2 class="card-title">K 線圖 · MA20／MA60 · 成交量 · RSI(14) · MACD(12,26,9)</h2>
+            <span id="market-chart-range-note" class="muted-note">最近 120 根 K 棒</span>
+          </div>
+          <div id="chart-market-kline" style="width:100%; height:480px;" role="img" aria-label="K線與技術指標圖表"></div>
+          <p class="disclaimer-note">
+            免責聲明（N3 / N4）：本頁僅客觀呈現市場歷史行情與技術／風險指標數值，系統不提供買賣建議、目標價或漲跌預測。
+          </p>
+        </div>
+
+        <!-- 4 張客觀市場風險指標卡（近 120 根 K 棒） -->
+        <div class="kpi-row-4">
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">年化波動度（近 120 根）</span>
+            <strong id="market-risk-vol" class="kpi-num">--</strong>
+            <span class="kpi-sub">依目前 K 線週期換算</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">歷史風險值 VaR (95%)</span>
+            <strong id="market-risk-var" class="kpi-num">--</strong>
+            <span class="kpi-sub">單根 K 棒 95% 尾端跌幅</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">區間最大回撤（MDD）</span>
+            <strong id="market-risk-mdd" class="kpi-num">--</strong>
+            <span class="kpi-sub">近 120 根收盤價最大回落</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">ATR(14) ／ RSI(14)</span>
+            <strong id="market-risk-atr-rsi" class="kpi-num">--</strong>
+            <span id="market-risk-ma-state" class="kpi-sub">MA20 / MA60 狀態</span>
+          </div>
         </div>
       </section>
     </main>

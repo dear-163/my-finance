@@ -355,6 +355,21 @@ let passed = 0;
   assert.equal(streak.streakDays, 3);
   assert.equal(streak.monthActiveDays, 4);
   assert.equal(streak.loggedToday, true);
+
+  // LiveMonitor 技術指標與市場風險驗算（120 根遞增／震盪 K 棒）
+  const synthBars = Array.from({ length: 80 }, (_, idx) => {
+    const base = 100 + idx * 0.5 + (idx % 2 === 0 ? 1 : -0.5);
+    return { timeMs: 1700000000000 + idx * 60000, open: base - 0.5, high: base + 1.5, low: base - 1.5, close: base, volume: 1000 };
+  });
+  const maRes = Engine.computeMarketAnalytics(synthBars, "1d");
+  assert.ok(Number.isFinite(maRes.risk.latestMa20));
+  assert.ok(Number.isFinite(maRes.risk.latestMa60));
+  assert.ok(maRes.risk.latestRsi14 > 50 && maRes.risk.latestRsi14 <= 100);
+  assert.ok(Number.isFinite(maRes.risk.latestMacdHist));
+  assert.ok(maRes.risk.atr14 > 0);
+  assert.ok(maRes.risk.annualizedVolPct > 0);
+  assert.ok(maRes.risk.var95Pct >= 0);
+  assert.ok(maRes.risk.maxDrawdownPct >= 0);
 }
 
 console.log(`✅ 全部 ${passed}/10 組投資績效與 XIRR 人工驗算案例（誤差 < 0.01 個百分點）及 F1–F5 驗收條件測試通過！`);

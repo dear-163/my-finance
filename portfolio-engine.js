@@ -1316,6 +1316,199 @@
     };
   }
 
+  /**
+   * 計算技術指標與市場風險指標（借鏡 LiveMonitor 工程邏輯：SMA20/60、Wilder RSI14、MACD 12/26/9、ATR14、VaR95、MDD、年化波動度）
+   * @param {Array} klines [{ time, open, high, low, close, volume }]
+   * @param {string} interval "1m" | "5m" | "15m" | "1h" | "1d"
+   */
+  function computeMarketAnalytics(klines, interval) {
+    const bars = Array.isArray(klines) ? klines : [];
+    const n = bars.length;
+    if (n === 0) {
+      return {
+        ma20: [],
+        ma60: [],
+        rsi14: [],
+        macdLine: [],
+        macdSignal: [],
+        macdHist: [],
+        risk: null
+      };
+    }
+
+    const closes = bars.map(function (b) { return Number(b.close) || 0; });
+    const highs = bars.map(function (b) { return Number(b.high) || 0; });
+    const lows = bars.map(function (b) { return Number(b.low) || 0; });
+
+    function sma(arr, period) {
+      const out = new Array(arr.length).fill(null);
+      let sum = 0;
+      for (let i = 0; i < arr.length; i++) {
+        sum += arr[i];
+        if (i >= period) sum -= arr[i - period];
+        if (i >= period - 1) out[i] = sum / period;
+      }
+      return out;
+    }
+
+    function ema(arr, period) {
+      const out = new Array(arr.length).fill(null);
+      if (arr.length < period) return out;
+      const k = 2 / (period + 1);
+      let sum = 0;
+      for (let i = 0; i < period; i++) sum += arr[i];
+      let prev = sum / period;
+      out[period - 1] = prev;
+      for (let i = period; i < arr.length; i++) {
+        prev = arr[i] * k + prev * (1 - k);
+        out[i] = prev;
+      }
+      return out;
+    }
+
+    // 1. MA20 & MA60
+    const ma20 = sma(closes, 20);
+    const ma60 = sma(closes, 60);
+
+    // 2. Wilder RSI(14)
+    const rsi14 = new Array(n).fill(null);
+    if (n > 14) {
+      let gainSum = 0;
+      let lossSum = 0;
+      for (let i = 1; i <= 14; i++) {
+        const diff = closes[i] - closes[i - 1];
+        if (diff >= 0) gainSum += diff;
+        else lossSum += -diff;
+      }
+      let avgGain = gainSum / 14;
+      let avgLoss = lossSum / 14;
+      rsi14[14] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+
+      for (let i = 15; i < n; i++) {
+        const diff = closes[i] - closes[i - 1];
+        const g = diff >= 0 ? diff : 0;
+        const l = diff < 0 ? -diff : 0;
+        avgGain = (avgGain * 13 + g) / 14;
+        avgLoss = (avgLoss * 13 + l) / 14;
+        rsi14[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+      }
+    }
+
+    // 3. MACD (12, 26, 9)
+    const ema12 = ema(closes, 12);
+    const ema26 = ema(closes, 26);
+    const macdLine = new Array(n).fill(null);
+    const validMacd = [];
+    const validIndices = [];
+    for (let i = 0; i < n; i++) {
+      if (ema12[i] !== null && ema26[i] !== null) {
+        macdLine[i] = ema12[i] - ema26[i];
+        validMacd.push(macdLine[i]);
+        validIndices.push(i);
+      }
+    }
+    const sigRaw = ema(validMacd, 9);
+    const macdSignal = new Array(n).fill(null);
+    const macdHist = new Array(n).fill(null);
+    for (let j = 0; j < validIndices.length; j++) {
+      const idx = validIndices[j];
+      if (sigRaw[j] !== null) {
+        macdSignal[idx] = sigRaw[j];
+        macdHist[idx] = macdLine[idx] - sigRaw[j];
+      }
+    }
+
+    // 4. ATR(14) (Wilder smoothing)
+    let latestAtr14 = null;
+    if (n > 14) {
+      const trs = [highs[0] - lows[0]];
+      for (let i = 1; i < n; i++) {
+        const tr = Math.max(
+          highs[i] - lows[i],
+          Math.abs(highs[i] - closes[i - 1]),
+          Math.abs(lows[i] - closes[i - 1])
+        );
+        trs.push(tr);
+      }
+      let atr = 0;
+      for (let i = 1; i <= 14; i++) atr += trs[i];
+      atr /= 14;
+      for (let i = 15; i < n; i++) {
+        atr = (atr * 13 + trs[i]) / 14;
+      }
+      latestAtr14 = atr;
+    }
+
+    // 5. 近 120 根風險指標（年化波動度、Historical VaR 95%、Max Drawdown）
+    const windowCloses = closes.slice(-120);
+    const returns = [];
+    for (let i = 1; i < windowCloses.length; i++) {
+      if (windowCloses[i - 1] > 0) {
+        returns.push((windowCloses[i] - windowCloses[i - 1]) / windowCloses[i - 1]);
+      }
+    }
+
+    const barsPerYearMap = {
+      "1m": 525600,
+      "5m": 105120,
+      "15m": 35040,
+      "1h": 8760,
+      "60m": 8760,
+      "1d": 365
+    };
+    const barsPerYear = barsPerYearMap[interval] || 365;
+
+    let annualizedVolPct = null;
+    let var95Pct = null;
+    if (returns.length >= 5) {
+      const mean = returns.reduce(function (s, r) { return s + r; }, 0) / returns.length;
+      const variance =
+        returns.reduce(function (s, r) { return s + Math.pow(r - mean, 2); }, 0) / (returns.length - 1);
+      annualizedVolPct = Math.sqrt(variance) * Math.sqrt(barsPerYear) * 100;
+
+      const sortedRet = returns.slice().sort(function (a, b) { return a - b; });
+      const idx5 = Math.max(0, Math.floor(sortedRet.length * 0.05));
+      var95Pct = Math.abs(Math.min(0, sortedRet[idx5])) * 100;
+    }
+
+    let maxDrawdownPct = null;
+    if (windowCloses.length >= 2) {
+      let peak = windowCloses[0];
+      let mdd = 0;
+      for (let i = 1; i < windowCloses.length; i++) {
+        if (windowCloses[i] > peak) peak = windowCloses[i];
+        if (peak > 0) {
+          const dd = ((peak - windowCloses[i]) / peak) * 100;
+          if (dd > mdd) mdd = dd;
+        }
+      }
+      maxDrawdownPct = mdd;
+    }
+
+    const latestClose = closes[n - 1];
+    return {
+      ma20: ma20,
+      ma60: ma60,
+      rsi14: rsi14,
+      macdLine: macdLine,
+      macdSignal: macdSignal,
+      macdHist: macdHist,
+      risk: {
+        barsCount: windowCloses.length,
+        latestClose: latestClose,
+        latestRsi14: rsi14[n - 1],
+        latestMa20: ma20[n - 1],
+        latestMa60: ma60[n - 1],
+        latestMacdHist: macdHist[n - 1],
+        atr14: latestAtr14,
+        atr14Pct: latestAtr14 !== null && latestClose > 0 ? (latestAtr14 / latestClose) * 100 : null,
+        annualizedVolPct: annualizedVolPct,
+        var95Pct: var95Pct,
+        maxDrawdownPct: maxDrawdownPct
+      }
+    };
+  }
+
   return {
     CURRENCY_SCALE: CURRENCY_SCALE,
     DEFAULT_FX_RATES: DEFAULT_FX_RATES,
@@ -1338,6 +1531,7 @@
     computeCreditCardCycles: computeCreditCardCycles,
     computeAccountFreeTransfers: computeAccountFreeTransfers,
     computeCardCashbackSummary: computeCardCashbackSummary,
-    computeLoggingStreak: computeLoggingStreak
+    computeLoggingStreak: computeLoggingStreak,
+    computeMarketAnalytics: computeMarketAnalytics
   };
 });

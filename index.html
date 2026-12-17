@@ -25,6 +25,7 @@
       </a>
 
       <div class="topbar-right">
+        <button id="btn-privacy-toggle" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" title="一鍵隱藏／顯示金額" hidden>👁️ 隱藏金額</button>
         <span id="sync-status-badge" class="status-pill status-pill--offline" role="status" aria-live="polite">檢查連線中</span>
         <span id="user-display-badge" class="user-pill" hidden></span>
         <button id="btn-topbar-logout" type="button" class="btn btn-ghost btn-sm" hidden>登出</button>
@@ -204,10 +205,13 @@
             <h1 id="tx-page-title" class="page-title">收支記帳與月報</h1>
             <p class="page-subtitle">轉帳與餘額調整會更新帳戶餘額，不計入每月收支統計</p>
           </div>
-          <div class="month-switcher" role="group" aria-label="切換月份">
-            <button id="btn-tx-prev-month" type="button" class="btn btn-secondary btn-sm" aria-label="上個月">◀</button>
-            <strong id="tx-current-month-label" class="month-label">2026 年 12 月</strong>
-            <button id="btn-tx-next-month" type="button" class="btn btn-secondary btn-sm" aria-label="下個月">▶</button>
+          <div class="header-btn-group">
+            <button id="btn-open-csv-tx" type="button" class="btn btn-secondary btn-sm">📥 CSV 匯入</button>
+            <div class="month-switcher" role="group" aria-label="切換月份">
+              <button id="btn-tx-prev-month" type="button" class="btn btn-secondary btn-sm" aria-label="上個月">◀</button>
+              <strong id="tx-current-month-label" class="month-label">2026 年 12 月</strong>
+              <button id="btn-tx-next-month" type="button" class="btn btn-secondary btn-sm" aria-label="下個月">▶</button>
+            </div>
           </div>
         </div>
 
@@ -277,6 +281,7 @@
           <div class="header-btn-group">
             <button id="btn-open-add-account" type="button" class="btn btn-primary">＋ 新增帳戶</button>
             <button id="btn-open-add-asset" type="button" class="btn btn-secondary">＋ 手動估值資產</button>
+            <button id="btn-open-csv-acc" type="button" class="btn btn-secondary">📥 CSV 對帳單匯入</button>
           </div>
         </div>
 
@@ -297,7 +302,18 @@
 
         <div class="toolbar-between section-gap-sm">
           <h2 class="section-title">資金與負債帳戶（依類型分組）</h2>
-          <label class="checkbox-inline">
+          <div id="acc-credit-cycle-wrap" class="form-row-2" hidden>
+          <div class="form-field">
+            <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
+            <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+          </div>
+          <div class="form-field">
+            <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
+            <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+          </div>
+        </div>
+
+        <label class="checkbox-inline">
             <input id="chk-show-archived-accounts" type="checkbox">
             <span>顯示已封存帳戶</span>
           </label>
@@ -490,6 +506,36 @@
           </div>
           <div id="trades-list-container" class="tx-list"></div>
         </div>
+
+        <!-- 年度股利日曆與被動收入月報 -->
+        <div class="card" style="margin-top:18px;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">年度股利日曆與被動收入月報</h2>
+              <p class="muted-note">自動統計現金股利入帳月份，檢視每月被動現金流</p>
+            </div>
+            <div class="month-switcher" role="group" aria-label="切換股利年度">
+              <button id="btn-div-prev-year" type="button" class="btn btn-secondary btn-sm" aria-label="上一年">◀</button>
+              <strong id="div-year-label" class="month-label">2026 年</strong>
+              <button id="btn-div-next-year" type="button" class="btn btn-secondary btn-sm" aria-label="下一年">▶</button>
+            </div>
+          </div>
+          <div class="monthly-tri">
+            <div class="mini-stat">
+              <span class="mini-stat-label">本年度累計現金股利</span>
+              <strong id="div-year-total" class="mini-stat-val val-pos">NT$ 0</strong>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">相當於每月加薪（÷12）</span>
+              <strong id="div-year-monthly-avg" class="mini-stat-val val-pos">NT$ 0</strong>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">股利最大來源標的</span>
+              <strong id="div-top-symbol" class="mini-stat-val">--</strong>
+            </div>
+          </div>
+          <div id="chart-dividend-calendar" class="chart-box chart-box--sm" role="img" aria-label="1至12月現金股利分佈長條圖"></div>
+        </div>
       </section>
 
       <!-- ==================== 7. 設定與資料主權 (#/settings) ==================== -->
@@ -605,7 +651,18 @@
                 <label for="budget-total-input" class="form-label">本月總支出預算（TWD）</label>
                 <input id="budget-total-input" type="number" min="0" step="100" class="form-input" placeholder="例如：35000">
               </div>
-              <label class="checkbox-inline">
+              <div id="acc-credit-cycle-wrap" class="form-row-2" hidden>
+          <div class="form-field">
+            <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
+            <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+          </div>
+          <div class="form-field">
+            <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
+            <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+          </div>
+        </div>
+
+        <label class="checkbox-inline">
                 <input id="budget-rollover-chk" type="checkbox">
                 <span>將上月未用完之總預算餘額滾入本月</span>
               </label>
@@ -993,6 +1050,17 @@
           </div>
         </div>
 
+        <div id="acc-credit-cycle-wrap" class="form-row-2" hidden>
+          <div class="form-field">
+            <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
+            <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+          </div>
+          <div class="form-field">
+            <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
+            <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+          </div>
+        </div>
+
         <label class="checkbox-inline">
           <input id="acc-include-nw" type="checkbox" checked>
           <span>計入個人總淨資產計算</span>
@@ -1273,6 +1341,68 @@
           <button type="submit" class="btn btn-primary">儲存理財目標</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ==================== 彈出面板 8：CSV 銀行／券商對帳單匯入精靈 ==================== -->
+  <div id="modal-csv-import" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-csv-title" hidden>
+    <div class="modal-sheet modal-sheet--wide">
+      <div class="modal-header">
+        <h2 id="modal-csv-title" class="modal-title">CSV 對帳單匯入精靈（純本機解析，不上傳原始檔）</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-csv-import" aria-label="關閉">✕</button>
+      </div>
+      <div class="form-stack">
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="csv-import-mode" class="form-label">匯入資料類型</label>
+            <select id="csv-import-mode" class="form-select">
+              <option value="transactions">收支記帳明細（銀行／信用卡對帳單）</option>
+              <option value="trades">投資交易紀錄（券商成交明細）</option>
+            </select>
+          </div>
+          <div id="csv-target-acc-wrap" class="form-field">
+            <label for="csv-target-account" class="form-label">匯入至目標帳戶</label>
+            <select id="csv-target-account" class="form-select"></select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="csv-file-input" class="form-label">選擇 CSV 檔案（UTF-8 格式）</label>
+          <input id="csv-file-input" type="file" accept=".csv,text/csv" class="form-input">
+          <span class="field-hint">檔案僅在您的瀏覽器中解析，並自動比對重複交易（日期＋金額＋備註）。</span>
+        </div>
+
+        <div id="csv-mapping-box" class="fx-info-box" hidden>
+          <strong id="csv-file-summary">已讀取檔案</strong>
+          <div class="form-row-2" style="margin-top:8px;">
+            <div class="form-field">
+              <label for="csv-col-date" class="form-label">日期欄位</label>
+              <select id="csv-col-date" class="form-select"></select>
+            </div>
+            <div class="form-field">
+              <label for="csv-col-amount" class="form-label">金額（或股數）欄位</label>
+              <select id="csv-col-amount" class="form-select"></select>
+            </div>
+          </div>
+          <div class="form-row-2" style="margin-top:8px;">
+            <div class="form-field">
+              <label for="csv-col-note" class="form-label">備註（或標的代號）欄位</label>
+              <select id="csv-col-note" class="form-select"></select>
+            </div>
+            <div class="form-field">
+              <label for="csv-col-extra" class="form-label">類型／單價（選填）</label>
+              <select id="csv-col-extra" class="form-select"></select>
+            </div>
+          </div>
+          <div id="csv-preview-summary" class="muted-note" style="margin-top:10px;"></div>
+        </div>
+
+        <p id="csv-import-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-csv-import">取消</button>
+          <button id="btn-confirm-csv-import" type="button" class="btn btn-primary" disabled>確認匯入非重複筆數</button>
+        </div>
+      </div>
     </div>
   </div>
 

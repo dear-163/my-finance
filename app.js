@@ -9,7 +9,8 @@
     lastAccountId: "wn_last_account_id",
     theme: "wn_pref_theme",
     gainScheme: "wn_pref_gain_scheme",
-    dismissOnboarding: "wn_dismiss_onboarding"
+    dismissOnboarding: "wn_dismiss_onboarding",
+    privacyMask: "wn_privacy_mask"
   });
 
   const DEFAULT_CATEGORIES = Object.freeze([
@@ -91,6 +92,7 @@
     nwRange: "30",
     txMonth: getTaipeiTodayStr().slice(0, 7),
     budgetMonth: getTaipeiTodayStr().slice(0, 7),
+    dividendYear: Number(getTaipeiTodayStr().slice(0, 4)),
     quickTxType: "expense",
     quickTxCategoryId: "cat_exp_food",
     tradeSide: "buy",
@@ -120,6 +122,14 @@
     theme: localStorage.getItem(LOCAL_KEYS.theme) || "system",
     gainScheme: localStorage.getItem(LOCAL_KEYS.gainScheme) || "tw",
     onboardingDismissed: localStorage.getItem(LOCAL_KEYS.dismissOnboarding) === "1",
+    privacyMask: localStorage.getItem(LOCAL_KEYS.privacyMask) === "1",
+
+    // CSV 匯入暫存
+    csvImportState: {
+      headers: [],
+      rows: [],
+      candidates: []
+    },
 
     // ECharts 實例快取
     charts: {},
@@ -163,6 +173,9 @@
   }
 
   function formatTwd(amountInt, withSign) {
+    if (state.privacyMask) {
+      return withSign && Number(amountInt) < 0 ? "-NT$ •••••" : "NT$ •••••";
+    }
     const rounded = Math.round(Number(amountInt) || 0);
     const absStr = Math.abs(rounded).toLocaleString("zh-TW");
     if (withSign) {
@@ -175,6 +188,11 @@
 
   function formatMinorCurrency(minorAmt, currency) {
     const cur = currency || "TWD";
+    if (state.privacyMask) {
+      if (cur === "USD") return "US$ •••••";
+      if (cur === "JPY") return "¥ •••••";
+      return "NT$ •••••";
+    }
     const major = Engine.fromMinorUnits(minorAmt, cur);
     if (cur === "USD") {
       const absStr = Math.abs(major).toLocaleString("en-US", {
@@ -269,6 +287,12 @@
     if (schemeSel) schemeSel.value = state.gainScheme;
     const themeSel = document.getElementById("pref-theme");
     if (themeSel) themeSel.value = state.theme;
+
+    const privBtn = document.getElementById("btn-privacy-toggle");
+    if (privBtn) {
+      privBtn.textContent = state.privacyMask ? "🙈 顯示金額" : "👁️ 隱藏金額";
+      privBtn.setAttribute("aria-pressed", state.privacyMask ? "true" : "false");
+    }
   }
 
   function initFooterOfficialUrl() {
@@ -416,11 +440,13 @@
     const fab = document.getElementById("fab-quick-tx");
     const logoutBtn = document.getElementById("btn-topbar-logout");
     const userBadge = document.getElementById("user-display-badge");
+    const privacyBtn = document.getElementById("btn-privacy-toggle");
 
     if (sidebar) sidebar.hidden = !isAuthed;
     if (bottomNav) bottomNav.hidden = !isAuthed;
     if (fab) fab.hidden = !isAuthed;
     if (logoutBtn) logoutBtn.hidden = !isAuthed;
+    if (privacyBtn) privacyBtn.hidden = !isAuthed;
 
     if (userBadge) {
       if (isAuthed && state.user) {
@@ -1275,6 +1301,30 @@
       );
     }
 
+    // 信用卡繳款提醒（距離繳款截止日 <= 5 天且尚有應付餘額）
+    const cardCycles = Engine.computeCreditCardCycles(model.accountBalances, state.transactions, model.todayStr);
+    cardCycles.forEach(function (cc) {
+      if (!cc.isDueSoon) return;
+      container.appendChild(
+        el("div", { className: "alert-box alert-box--warn" }, [
+          el("strong", {
+            textContent:
+              "💳 信用卡繳款提醒：「" +
+              cc.name +
+              "」距離繳款截止（每月 " +
+              cc.dueDay +
+              " 日）僅剩 " +
+              cc.daysToDue +
+              " 天"
+          }),
+          el("p", {
+            textContent:
+              "目前應付餘額 " + formatTwd(cc.payableTwd, false) + "，建議及時從活存帳戶轉帳繳款。"
+          })
+        ])
+      );
+    });
+
     // 價格過期提醒（F5 / N4 驗收條件）
     if (model.portfolio.staleHoldingsCount > 0) {
       container.appendChild(
@@ -1615,6 +1665,21 @@
           if (cur !== "TWD") {
             subMeta.push("折合 " + formatTwd(Math.abs(ab.signedTwd), false));
           }
+          if (acc.type === "credit_card" && (acc.billingDay || acc.dueDay)) {
+            const cycleInfo = Engine.computeCreditCardCycles([ab], state.transactions, model.todayStr)[0];
+            if (cycleInfo) {
+              if (acc.billingDay) {
+                subMeta.push(
+                  "結帳日 " + acc.billingDay + " 日（本期未出帳 " + formatTwd(cycleInfo.unbilledSpentTwd, false) + "）"
+                );
+              }
+              if (acc.dueDay) {
+                subMeta.push(
+                  "繳款日 " + acc.dueDay + " 日（剩 " + cycleInfo.daysToDue + " 天）"
+                );
+              }
+            }
+          }
           if (acc.archived) subMeta.push("已封存");
 
           grid.appendChild(
@@ -1738,6 +1803,69 @@
         });
       }
     }
+
+    renderDividendCalendarSection();
+  }
+
+  function renderDividendCalendarSection() {
+    const yearEl = document.getElementById("div-year-label");
+    if (yearEl) yearEl.textContent = state.dividendYear + " 年";
+
+    const cal = Engine.computeDividendCalendar(state.trades, state.dividendYear);
+    const totEl = document.getElementById("div-year-total");
+    if (totEl) totEl.textContent = formatTwd(cal.totalTwd, false);
+    const avgEl = document.getElementById("div-year-monthly-avg");
+    if (avgEl) avgEl.textContent = formatTwd(cal.monthlyAverageTwd, false);
+    const topEl = document.getElementById("div-top-symbol");
+    if (topEl) {
+      topEl.textContent =
+        cal.topContributors.length > 0
+          ? cal.topContributors[0].symbol + "（" + formatTwd(cal.topContributors[0].totalTwd, false) + "）"
+          : "尚無股利紀錄";
+    }
+
+    if (state.route === "/portfolio") {
+      renderDividendCalendarChart(cal);
+    }
+  }
+
+  function renderDividendCalendarChart(cal) {
+    const chart = getOrCreateChart("chart-dividend-calendar");
+    if (!chart) return;
+    const textColor = getChartTextColor();
+    chart.setOption({
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: function (v) {
+          return formatTwd(v, false);
+        }
+      },
+      grid: { left: 16, right: 16, top: 18, bottom: 24, containLabel: true },
+      xAxis: {
+        type: "category",
+        data: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
+        axisLabel: { color: textColor }
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: {
+          color: textColor,
+          formatter: function (v) {
+            return state.privacyMask ? "•••" : v;
+          }
+        },
+        splitLine: { lineStyle: { opacity: 0.16 } }
+      },
+      series: [
+        {
+          name: "現金股利",
+          type: "bar",
+          barMaxWidth: 26,
+          itemStyle: { color: "#0f766e", borderRadius: [6, 6, 0, 0] },
+          data: cal.monthlyTwd
+        }
+      ]
+    });
   }
 
   /* ==================== 4. 資產配置與再平衡渲染 (#/allocation) ==================== */
@@ -2122,6 +2250,69 @@
         });
       }
     }
+
+    renderDividendCalendarSection();
+  }
+
+  function renderDividendCalendarSection() {
+    const yearEl = document.getElementById("div-year-label");
+    if (yearEl) yearEl.textContent = state.dividendYear + " 年";
+
+    const cal = Engine.computeDividendCalendar(state.trades, state.dividendYear);
+    const totEl = document.getElementById("div-year-total");
+    if (totEl) totEl.textContent = formatTwd(cal.totalTwd, false);
+    const avgEl = document.getElementById("div-year-monthly-avg");
+    if (avgEl) avgEl.textContent = formatTwd(cal.monthlyAverageTwd, false);
+    const topEl = document.getElementById("div-top-symbol");
+    if (topEl) {
+      topEl.textContent =
+        cal.topContributors.length > 0
+          ? cal.topContributors[0].symbol + "（" + formatTwd(cal.topContributors[0].totalTwd, false) + "）"
+          : "尚無股利紀錄";
+    }
+
+    if (state.route === "/portfolio") {
+      renderDividendCalendarChart(cal);
+    }
+  }
+
+  function renderDividendCalendarChart(cal) {
+    const chart = getOrCreateChart("chart-dividend-calendar");
+    if (!chart) return;
+    const textColor = getChartTextColor();
+    chart.setOption({
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: function (v) {
+          return formatTwd(v, false);
+        }
+      },
+      grid: { left: 16, right: 16, top: 18, bottom: 24, containLabel: true },
+      xAxis: {
+        type: "category",
+        data: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
+        axisLabel: { color: textColor }
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: {
+          color: textColor,
+          formatter: function (v) {
+            return state.privacyMask ? "•••" : v;
+          }
+        },
+        splitLine: { lineStyle: { opacity: 0.16 } }
+      },
+      series: [
+        {
+          name: "現金股利",
+          type: "bar",
+          barMaxWidth: 26,
+          itemStyle: { color: "#0f766e", borderRadius: [6, 6, 0, 0] },
+          data: cal.monthlyTwd
+        }
+      ]
+    });
   }
 
   /* ==================== 6. 預算管理與週期性收支 (#/budget) ==================== */
@@ -2390,6 +2581,69 @@
         });
       }
     }
+
+    renderDividendCalendarSection();
+  }
+
+  function renderDividendCalendarSection() {
+    const yearEl = document.getElementById("div-year-label");
+    if (yearEl) yearEl.textContent = state.dividendYear + " 年";
+
+    const cal = Engine.computeDividendCalendar(state.trades, state.dividendYear);
+    const totEl = document.getElementById("div-year-total");
+    if (totEl) totEl.textContent = formatTwd(cal.totalTwd, false);
+    const avgEl = document.getElementById("div-year-monthly-avg");
+    if (avgEl) avgEl.textContent = formatTwd(cal.monthlyAverageTwd, false);
+    const topEl = document.getElementById("div-top-symbol");
+    if (topEl) {
+      topEl.textContent =
+        cal.topContributors.length > 0
+          ? cal.topContributors[0].symbol + "（" + formatTwd(cal.topContributors[0].totalTwd, false) + "）"
+          : "尚無股利紀錄";
+    }
+
+    if (state.route === "/portfolio") {
+      renderDividendCalendarChart(cal);
+    }
+  }
+
+  function renderDividendCalendarChart(cal) {
+    const chart = getOrCreateChart("chart-dividend-calendar");
+    if (!chart) return;
+    const textColor = getChartTextColor();
+    chart.setOption({
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: function (v) {
+          return formatTwd(v, false);
+        }
+      },
+      grid: { left: 16, right: 16, top: 18, bottom: 24, containLabel: true },
+      xAxis: {
+        type: "category",
+        data: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
+        axisLabel: { color: textColor }
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: {
+          color: textColor,
+          formatter: function (v) {
+            return state.privacyMask ? "•••" : v;
+          }
+        },
+        splitLine: { lineStyle: { opacity: 0.16 } }
+      },
+      series: [
+        {
+          name: "現金股利",
+          type: "bar",
+          barMaxWidth: 26,
+          itemStyle: { color: "#0f766e", borderRadius: [6, 6, 0, 0] },
+          data: cal.monthlyTwd
+        }
+      ]
+    });
   }
 
   /* ==================== 7. 理財目標追蹤 (#/goals) ==================== */
@@ -2689,6 +2943,7 @@
         axisLabel: {
           color: textColor,
           formatter: function (v) {
+            if (state.privacyMask) return "•••";
             if (Math.abs(v) >= 10000) return (v / 10000).toFixed(0) + "萬";
             return v;
           }
@@ -2921,6 +3176,7 @@
         axisLabel: {
           color: textColor,
           formatter: function (v) {
+            if (state.privacyMask) return "•••";
             if (Math.abs(v) >= 10000) return (v / 10000).toFixed(0) + "萬";
             return v;
           }
@@ -3311,6 +3567,202 @@
     openModal("modal-goal");
   }
 
+  /* ==================== CSV 本機解析與重複偵測匯入精靈（F3 進階） ==================== */
+  function parseCsvText(text) {
+    const clean = String(text || "").replace(/^\uFEFF/, "");
+    const rows = [];
+    let row = [];
+    let cur = "";
+    let inQuotes = false;
+
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (inQuotes) {
+        if (ch === '"' && clean[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cur += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ",") {
+        row.push(cur.trim());
+        cur = "";
+      } else if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && clean[i + 1] === "\n") i += 1;
+        row.push(cur.trim());
+        if (row.some(function (c) { return c !== ""; })) rows.push(row);
+        row = [];
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.length > 0 || row.length > 0) {
+      row.push(cur.trim());
+      if (row.some(function (c) { return c !== ""; })) rows.push(row);
+    }
+    return rows;
+  }
+
+  function normalizeCsvDate(raw) {
+    const s = String(raw || "").trim().replace(/\//g, "-");
+    const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+    return getTaipeiTodayStr();
+  }
+
+  function openCsvImportModal(defaultMode) {
+    document.getElementById("csv-import-error").hidden = true;
+    document.getElementById("csv-import-mode").value = defaultMode || "transactions";
+    document.getElementById("csv-target-acc-wrap").hidden = (defaultMode || "transactions") !== "transactions";
+    document.getElementById("csv-file-input").value = "";
+    document.getElementById("csv-mapping-box").hidden = true;
+    document.getElementById("btn-confirm-csv-import").disabled = true;
+    state.csvImportState = { headers: [], rows: [], candidates: [] };
+
+    const accSel = document.getElementById("csv-target-account");
+    clearNode(accSel);
+    state.accounts
+      .filter(function (a) { return !a.archived; })
+      .forEach(function (a) {
+        accSel.appendChild(el("option", { value: a.id, textContent: a.name + " (" + (a.currency || "TWD") + ")" }));
+      });
+    openModal("modal-csv-import");
+  }
+
+  function populateCsvColumnSelectors() {
+    const headers = state.csvImportState.headers;
+    const sels = ["csv-col-date", "csv-col-amount", "csv-col-note", "csv-col-extra"];
+    sels.forEach(function (id, sIdx) {
+      const sel = document.getElementById(id);
+      clearNode(sel);
+      if (sIdx === 3) sel.appendChild(el("option", { value: "-1", textContent: "（無）" }));
+      headers.forEach(function (h, idx) {
+        sel.appendChild(el("option", { value: String(idx), textContent: h || "欄位 " + (idx + 1) }));
+      });
+    });
+
+    // 自動猜測常見欄位
+    headers.forEach(function (h, idx) {
+      const low = h.toLowerCase();
+      if (/日期|date|時間/.test(low)) document.getElementById("csv-col-date").value = String(idx);
+      if (/金額|amount|股數|qty|數量/.test(low)) document.getElementById("csv-col-amount").value = String(idx);
+      if (/備註|說明|摘要|note|代號|symbol/.test(low)) document.getElementById("csv-col-note").value = String(idx);
+      if (/類型|type|單價|price|方向/.test(low)) document.getElementById("csv-col-extra").value = String(idx);
+    });
+    refreshCsvPreview();
+  }
+
+  function refreshCsvPreview() {
+    const mode = document.getElementById("csv-import-mode").value;
+    const dIdx = Number(document.getElementById("csv-col-date").value);
+    const aIdx = Number(document.getElementById("csv-col-amount").value);
+    const nIdx = Number(document.getElementById("csv-col-note").value);
+    const eIdx = Number(document.getElementById("csv-col-extra").value);
+    const accId = document.getElementById("csv-target-account").value;
+    const acc = state.accounts.find(function (a) { return a.id === accId; });
+    const currency = (acc && acc.currency) || "TWD";
+
+    const existingTxFingerprints = new Set(
+      state.transactions.map(function (t) {
+        return [t.dateStr, Math.abs(Number(t.amount) || 0), t.accountId, (t.note || "").trim()].join("|");
+      })
+    );
+    const existingTradeFingerprints = new Set(
+      state.trades.map(function (t) {
+        return [t.date, String(t.symbol).toUpperCase(), t.side, Number(t.quantity)].join("|");
+      })
+    );
+
+    const fresh = [];
+    let dupCount = 0;
+
+    state.csvImportState.rows.forEach(function (r) {
+      const dateStr = normalizeCsvDate(r[dIdx]);
+      const rawNum = Number(String(r[aIdx] || "0").replace(/[,$\s]/g, ""));
+      if (!Number.isFinite(rawNum) || rawNum === 0) return;
+      const noteOrSym = String(r[nIdx] || "").trim();
+      const extraVal = eIdx >= 0 ? String(r[eIdx] || "").trim() : "";
+
+      if (mode === "transactions") {
+        const isInc = /收入|income|\+/.test(extraVal.toLowerCase()) || (rawNum > 0 && /薪|獎金|入帳/.test(noteOrSym));
+        const txType = rawNum < 0 ? "expense" : isInc ? "income" : "expense";
+        const minorAmt = Engine.toMinorUnits(Math.abs(rawNum), currency);
+        const fp = [dateStr, minorAmt, accId, noteOrSym].join("|");
+        if (existingTxFingerprints.has(fp)) {
+          dupCount += 1;
+          return;
+        }
+        existingTxFingerprints.add(fp);
+        fresh.push({
+          type: txType,
+          amount: minorAmt,
+          currency: currency,
+          accountId: accId,
+          toAccountId: "",
+          categoryId: txType === "income" ? "cat_inc_other" : "cat_exp_other",
+          dateStr: dateStr,
+          note: noteOrSym || "CSV 匯入",
+          tags: ["CSV匯入"]
+        });
+      } else {
+        const sym = noteOrSym.toUpperCase();
+        if (!sym) return;
+        const priceVal = Number(extraVal.replace(/[,$\s]/g, "")) || 1;
+        const qtyVal = Math.abs(rawNum);
+        const sideVal = rawNum < 0 ? "sell" : "buy";
+        const fp = [dateStr, sym, sideVal, qtyVal].join("|");
+        if (existingTradeFingerprints.has(fp)) {
+          dupCount += 1;
+          return;
+        }
+        existingTradeFingerprints.add(fp);
+        fresh.push({
+          symbol: sym,
+          name: SYMBOL_NAMES[sym] || sym,
+          assetClass: Engine.inferAssetClass ? undefined : "auto",
+          market: "TW",
+          side: sideVal,
+          quantity: qtyVal,
+          price: priceVal,
+          fee: 0,
+          tax: 0,
+          date: dateStr,
+          accountId: accId
+        });
+      }
+    });
+
+    state.csvImportState.candidates = fresh;
+    const summaryEl = document.getElementById("csv-preview-summary");
+    summaryEl.textContent =
+      "偵測結果：共讀取 " +
+      state.csvImportState.rows.length +
+      " 列資料，可匯入 " +
+      fresh.length +
+      " 筆新紀錄（自動略過重複 " +
+      dupCount +
+      " 筆）。";
+    document.getElementById("btn-confirm-csv-import").disabled = fresh.length === 0;
+  }
+
+  async function executeCsvImport() {
+    const mode = document.getElementById("csv-import-mode").value;
+    const list = state.csvImportState.candidates || [];
+    if (list.length === 0) return;
+
+    closeModal("modal-csv-import");
+    const colName = mode === "transactions" ? "transactions" : "trades";
+    for (let i = 0; i < list.length; i++) {
+      await saveDoc(colName, null, list[i]);
+    }
+    showToast("成功匯入 " + list.length + " 筆紀錄！");
+  }
+
   /* ==================== 帳戶、手動資產與投資交易彈窗 ==================== */
   function openAccountModal(editAcc) {
     const err = document.getElementById("acc-form-error");
@@ -3328,6 +3780,10 @@
     document.getElementById("acc-include-nw").checked = editAcc
       ? editAcc.includeInNetWorth !== false
       : true;
+    document.getElementById("acc-billing-day").value = editAcc && editAcc.billingDay ? editAcc.billingDay : "";
+    document.getElementById("acc-due-day").value = editAcc && editAcc.dueDay ? editAcc.dueDay : "";
+    document.getElementById("acc-credit-cycle-wrap").hidden =
+      (editAcc ? editAcc.type : "checking") !== "credit_card";
     openModal("modal-account");
   }
 
@@ -4025,7 +4481,8 @@
           "modal-trade",
           "modal-formula-trace",
           "modal-recurring",
-          "modal-goal"
+          "modal-goal",
+          "modal-csv-import"
         ].forEach(closeModal);
       }
     });
@@ -4196,6 +4653,8 @@
       const openVal = Number(document.getElementById("acc-opening-balance").value) || 0;
       const horizon = document.getElementById("acc-horizon").value;
       const includeInNetWorth = document.getElementById("acc-include-nw").checked;
+      const billingDayRaw = Number(document.getElementById("acc-billing-day").value);
+      const dueDayRaw = Number(document.getElementById("acc-due-day").value);
 
       if (!name) {
         err.textContent = "請輸入帳戶名稱";
@@ -4212,6 +4671,8 @@
         openingBalance: Engine.toMinorUnits(Math.max(0, openVal), currency),
         horizon: horizon,
         includeInNetWorth: includeInNetWorth,
+        billingDay: type === "credit_card" && billingDayRaw >= 1 && billingDayRaw <= 28 ? Math.round(billingDayRaw) : null,
+        dueDay: type === "credit_card" && dueDayRaw >= 1 && dueDayRaw <= 28 ? Math.round(dueDayRaw) : null,
         archived: false
       }).then(function () {
         showToast("已儲存帳戶：" + name);
@@ -4597,6 +5058,72 @@
         });
       }
     );
+
+    // 隱私遮罩模式切換
+    document.getElementById("btn-privacy-toggle").addEventListener("click", function () {
+      state.privacyMask = !state.privacyMask;
+      localStorage.setItem(LOCAL_KEYS.privacyMask, state.privacyMask ? "1" : "0");
+      applyPreferences();
+      renderAll();
+      showToast(state.privacyMask ? "已開啟隱私遮罩（金額已隱藏）" : "已恢復顯示金額");
+    });
+
+    // 信用卡結帳日區塊動態顯示
+    document.getElementById("acc-type").addEventListener("change", function (e) {
+      document.getElementById("acc-credit-cycle-wrap").hidden = e.target.value !== "credit_card";
+    });
+
+    // 年度股利日曆切換
+    document.getElementById("btn-div-prev-year").addEventListener("click", function () {
+      state.dividendYear -= 1;
+      renderDividendCalendarSection();
+    });
+    document.getElementById("btn-div-next-year").addEventListener("click", function () {
+      state.dividendYear += 1;
+      renderDividendCalendarSection();
+    });
+
+    // CSV 對帳單匯入精靈
+    document.getElementById("btn-open-csv-tx").addEventListener("click", function () {
+      openCsvImportModal("transactions");
+    });
+    document.getElementById("btn-open-csv-acc").addEventListener("click", function () {
+      openCsvImportModal("transactions");
+    });
+    document.getElementById("csv-import-mode").addEventListener("change", function (e) {
+      document.getElementById("csv-target-acc-wrap").hidden = e.target.value !== "transactions";
+      if (state.csvImportState.headers.length > 0) refreshCsvPreview();
+    });
+    document.getElementById("csv-file-input").addEventListener("change", function (e) {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const err = document.getElementById("csv-import-error");
+      err.hidden = true;
+      const reader = new FileReader();
+      reader.onload = function () {
+        const parsed = parseCsvText(reader.result);
+        if (parsed.length < 2) {
+          err.textContent = "CSV 檔案需至少包含標題列與 1 筆資料列。";
+          err.hidden = false;
+          return;
+        }
+        state.csvImportState.headers = parsed[0];
+        state.csvImportState.rows = parsed.slice(1);
+        document.getElementById("csv-file-summary").textContent =
+          "已讀取檔案：" + file.name + "（" + state.csvImportState.rows.length + " 筆資料）";
+        document.getElementById("csv-mapping-box").hidden = false;
+        populateCsvColumnSelectors();
+      };
+      reader.readAsText(file, "UTF-8");
+    });
+    ["csv-col-date", "csv-col-amount", "csv-col-note", "csv-col-extra", "csv-target-account"].forEach(
+      function (id) {
+        document.getElementById(id).addEventListener("change", function () {
+          if (state.csvImportState.headers.length > 0) refreshCsvPreview();
+        });
+      }
+    );
+    document.getElementById("btn-confirm-csv-import").addEventListener("click", executeCsvImport);
   }
 
   /* ==================== PWA Service Worker 註冊 ==================== */

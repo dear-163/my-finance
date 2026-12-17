@@ -1087,6 +1087,124 @@
     };
   }
 
+  /**
+   * 計算指定年度的 1–12 月股利日曆與平均每月被動現金流
+   */
+  function computeDividendCalendar(trades, targetYear) {
+    const yearStr = String(targetYear || new Date().getFullYear());
+    const months = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const bySymbol = {};
+    let totalTwd = 0;
+
+    (trades || []).forEach(function (tr) {
+      if (tr.side !== "cashDividend") return;
+      const dStr = (tr.date || "").slice(0, 10);
+      if (dStr.slice(0, 4) !== yearStr) return;
+      const mIdx = Number(dStr.slice(5, 7)) - 1;
+      if (mIdx < 0 || mIdx > 11) return;
+
+      const qty = Number(tr.quantity) > 0 ? Number(tr.quantity) : 1;
+      const price = Number(tr.price) || 0;
+      const fee = Math.max(0, Math.round(Number(tr.fee) || 0));
+      const tax = Math.max(0, Math.round(Number(tr.tax) || 0));
+      const netDiv = Math.max(0, Math.round(qty * price) - fee - tax);
+
+      months[mIdx] += netDiv;
+      totalTwd += netDiv;
+
+      const sym = String(tr.symbol || "").trim().toUpperCase();
+      if (!bySymbol[sym]) {
+        bySymbol[sym] = { symbol: sym, name: tr.name || sym, totalTwd: 0 };
+      }
+      bySymbol[sym].totalTwd += netDiv;
+    });
+
+    const topContributors = Object.keys(bySymbol)
+      .map(function (k) {
+        return bySymbol[k];
+      })
+      .sort(function (a, b) {
+        return b.totalTwd - a.totalTwd;
+      });
+
+    return {
+      year: yearStr,
+      monthlyTwd: months,
+      totalTwd: totalTwd,
+      monthlyAverageTwd: Math.round(totalTwd / 12),
+      topContributors: topContributors
+    };
+  }
+
+  /**
+   * 計算信用卡本期未出帳消費與距離結帳日／繳款日天數
+   */
+  function computeCreditCardCycles(accountBalances, transactions, todayStr) {
+    const today = todayStr || new Date().toISOString().slice(0, 10);
+    const todayMs = parseDateUtcMs(today);
+    const y = Number(today.slice(0, 4));
+    const m = Number(today.slice(5, 7)); // 1..12
+    const d = Number(today.slice(8, 10));
+
+    function daysUntilDayOfMonth(targetDay) {
+      if (!targetDay || targetDay < 1 || targetDay > 28) return null;
+      let targetMs = Date.UTC(y, m - 1, targetDay);
+      if (targetMs < todayMs) {
+        targetMs = Date.UTC(y, m, targetDay);
+      }
+      return Math.round((targetMs - todayMs) / 86400000);
+    }
+
+    function lastBillingDateStr(billingDay) {
+      if (!billingDay || billingDay < 1 || billingDay > 28) return null;
+      let billDate = new Date(Date.UTC(y, m - 1, billingDay));
+      if (d < billingDay) {
+        billDate = new Date(Date.UTC(y, m - 2, billingDay));
+      }
+      return billDate.toISOString().slice(0, 10);
+    }
+
+    return (accountBalances || [])
+      .filter(function (ab) {
+        return ab.account.type === "credit_card" && !ab.account.archived;
+      })
+      .map(function (ab) {
+        const acc = ab.account;
+        const billingDay = Number(acc.billingDay) || 0;
+        const dueDay = Number(acc.dueDay) || 0;
+        const lastBillStr = lastBillingDateStr(billingDay);
+        let unbilledSpentTwd = 0;
+
+        if (lastBillStr) {
+          (transactions || []).forEach(function (tx) {
+            if (tx.accountId !== acc.id || tx.type !== "expense") return;
+            const txDate = (tx.dateStr || "").slice(0, 10);
+            if (txDate > lastBillStr && txDate <= today) {
+              unbilledSpentTwd += Math.abs(Math.round(Number(tx.amount) || 0));
+            }
+          });
+        }
+
+        const daysToBill = daysUntilDayOfMonth(billingDay);
+        const daysToDue = daysUntilDayOfMonth(dueDay);
+        const payableTwd = Math.max(0, ab.liabilityTwd || 0);
+        const isDueSoon = daysToDue !== null && daysToDue <= 5 && payableTwd > 0;
+
+        return {
+          accountId: acc.id,
+          name: acc.name,
+          billingDay: billingDay,
+          dueDay: dueDay,
+          lastBillingDateStr: lastBillStr,
+          unbilledSpentTwd: unbilledSpentTwd,
+          payableTwd: payableTwd,
+          daysToBill: daysToBill,
+          daysToDue: daysToDue,
+          isDueSoon: isDueSoon
+        };
+      });
+  }
+
   return {
     CURRENCY_SCALE: CURRENCY_SCALE,
     DEFAULT_FX_RATES: DEFAULT_FX_RATES,
@@ -1104,6 +1222,8 @@
     computeBudgetStatus: computeBudgetStatus,
     computeGoalProgress: computeGoalProgress,
     computeRiskInsights: computeRiskInsights,
-    computeFutureProjection: computeFutureProjection
+    computeFutureProjection: computeFutureProjection,
+    computeDividendCalendar: computeDividendCalendar,
+    computeCreditCardCycles: computeCreditCardCycles
   };
 });

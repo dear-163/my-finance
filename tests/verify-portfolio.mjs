@@ -296,6 +296,30 @@ let passed = 0;
   });
   assert.equal(bcAlloc.rebalanceRows.find((r) => r.key === "bond").amountTwd, 30000);
   assert.equal(bcAlloc.rebalanceRows.find((r) => r.key === "crypto").amountTwd, 30000);
+
+  // 股利日曆驗算
+  const divCal = Engine.computeDividendCalendar(
+    [
+      { symbol: "0050", name: "元大台灣50", side: "cashDividend", quantity: 1000, price: 3, fee: 0, tax: 0, date: "2026-08-09" },
+      { symbol: "0056", name: "元大高股息", side: "cashDividend", quantity: 1, price: 9000, fee: 0, tax: 0, date: "2026-10-15" }
+    ],
+    2026
+  );
+  assert.equal(divCal.totalTwd, 12000);
+  assert.equal(divCal.monthlyAverageTwd, 1000);
+  assert.equal(divCal.monthlyTwd[7], 3000); // 8月
+  assert.equal(divCal.monthlyTwd[9], 9000); // 10月
+
+  // 信用卡結帳日與繳款日追蹤驗算
+  const ccCycles = Engine.computeCreditCardCycles(
+    [{ id: "cc1", account: { id: "cc1", name: "玉山卡", type: "credit_card", billingDay: 10, dueDay: 20, archived: false }, liabilityTwd: 6500 }],
+    [{ id: "ctx1", accountId: "cc1", type: "expense", amount: 2500, dateStr: "2026-12-12" }],
+    "2026-12-17"
+  );
+  assert.equal(ccCycles.length, 1);
+  assert.equal(ccCycles[0].unbilledSpentTwd, 2500);
+  assert.equal(ccCycles[0].daysToDue, 3);
+  assert.equal(ccCycles[0].isDueSoon, true);
 }
 
 console.log(`✅ 全部 ${passed}/10 組投資績效與 XIRR 人工驗算案例（誤差 < 0.01 個百分點）及 F1–F5 驗收條件測試通過！`);

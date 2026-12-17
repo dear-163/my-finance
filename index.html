@@ -233,6 +233,7 @@
                 <span class="kpi-label">當月結餘</span>
                 <strong id="tx-report-net" class="kpi-num">NT$ 0</strong>
                 <span id="tx-report-count" class="kpi-sub">共 0 筆收支</span>
+                <span id="tx-report-cashback" class="kpi-sub" hidden></span>
               </div>
             </div>
             <div>
@@ -302,14 +303,31 @@
 
         <div class="toolbar-between section-gap-sm">
           <h2 class="section-title">資金與負債帳戶（依類型分組）</h2>
-          <div id="acc-credit-cycle-wrap" class="form-row-2" hidden>
-          <div class="form-field">
-            <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
-            <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+          <div id="acc-free-transfer-wrap" class="form-field">
+          <label for="acc-free-transfers" class="form-label">每月免費跨行轉帳次數（選填，例如 DAWHO 20 次）</label>
+          <input id="acc-free-transfers" type="number" min="0" max="999" class="form-input" placeholder="例如：10 或 20">
+        </div>
+
+        <div id="acc-credit-cycle-wrap" class="form-stack" hidden>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
+              <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+            </div>
+            <div class="form-field">
+              <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
+              <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+            </div>
           </div>
-          <div class="form-field">
-            <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
-            <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="acc-cashback-rate" class="form-label">刷卡現金回饋率（%，選填）</label>
+              <input id="acc-cashback-rate" type="number" min="0" max="20" step="0.1" class="form-input" placeholder="例如：3.0">
+            </div>
+            <div class="form-field">
+              <label for="acc-cashback-cap" class="form-label">每月回饋上限（TWD，留空不限）</label>
+              <input id="acc-cashback-cap" type="number" min="0" step="50" class="form-input" placeholder="例如：1000">
+            </div>
           </div>
         </div>
 
@@ -651,14 +669,31 @@
                 <label for="budget-total-input" class="form-label">本月總支出預算（TWD）</label>
                 <input id="budget-total-input" type="number" min="0" step="100" class="form-input" placeholder="例如：35000">
               </div>
-              <div id="acc-credit-cycle-wrap" class="form-row-2" hidden>
-          <div class="form-field">
-            <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
-            <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+              <div id="acc-free-transfer-wrap" class="form-field">
+          <label for="acc-free-transfers" class="form-label">每月免費跨行轉帳次數（選填，例如 DAWHO 20 次）</label>
+          <input id="acc-free-transfers" type="number" min="0" max="999" class="form-input" placeholder="例如：10 或 20">
+        </div>
+
+        <div id="acc-credit-cycle-wrap" class="form-stack" hidden>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
+              <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+            </div>
+            <div class="form-field">
+              <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
+              <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+            </div>
           </div>
-          <div class="form-field">
-            <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
-            <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="acc-cashback-rate" class="form-label">刷卡現金回饋率（%，選填）</label>
+              <input id="acc-cashback-rate" type="number" min="0" max="20" step="0.1" class="form-input" placeholder="例如：3.0">
+            </div>
+            <div class="form-field">
+              <label for="acc-cashback-cap" class="form-label">每月回饋上限（TWD，留空不限）</label>
+              <input id="acc-cashback-cap" type="number" min="0" step="50" class="form-input" placeholder="例如：1000">
+            </div>
           </div>
         </div>
 
@@ -916,6 +951,13 @@
       <form id="form-quick-tx" class="form-stack" novalidate>
         <input id="quick-tx-edit-id" type="hidden">
 
+        <div id="quick-template-box" class="fx-info-box">
+          <div class="toolbar-between" style="margin-bottom:6px;">
+            <span class="eyebrow">⚡ 一鍵常用記帳（點一下立即入帳）</span>
+          </div>
+          <div id="quick-template-strip" class="subtotal-strip" style="margin-bottom:0;"></div>
+        </div>
+
         <div class="segmented segmented--full" role="group" aria-label="交易類型">
           <button type="button" class="seg-btn is-active" data-tx-type="expense">支出</button>
           <button type="button" class="seg-btn" data-tx-type="income">收入</button>
@@ -977,6 +1019,7 @@
         <p id="quick-tx-error" class="form-error" role="alert" hidden></p>
 
         <div class="modal-actions">
+          <button id="btn-save-as-template" type="button" class="btn btn-secondary btn-sm">⭐ 存為常用</button>
           <button type="button" class="btn btn-ghost" data-close-modal="modal-quick-tx">取消</button>
           <button type="submit" class="btn btn-primary btn-lg">儲存</button>
         </div>
@@ -1050,14 +1093,31 @@
           </div>
         </div>
 
-        <div id="acc-credit-cycle-wrap" class="form-row-2" hidden>
-          <div class="form-field">
-            <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
-            <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+        <div id="acc-free-transfer-wrap" class="form-field">
+          <label for="acc-free-transfers" class="form-label">每月免費跨行轉帳次數（選填，例如 DAWHO 20 次）</label>
+          <input id="acc-free-transfers" type="number" min="0" max="999" class="form-input" placeholder="例如：10 或 20">
+        </div>
+
+        <div id="acc-credit-cycle-wrap" class="form-stack" hidden>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="acc-billing-day" class="form-label">每月結帳日（1–28 日，選填）</label>
+              <input id="acc-billing-day" type="number" min="1" max="28" class="form-input" placeholder="例如：10">
+            </div>
+            <div class="form-field">
+              <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
+              <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+            </div>
           </div>
-          <div class="form-field">
-            <label for="acc-due-day" class="form-label">每月繳款截止日（1–28 日，選填）</label>
-            <input id="acc-due-day" type="number" min="1" max="28" class="form-input" placeholder="例如：25">
+          <div class="form-row-2">
+            <div class="form-field">
+              <label for="acc-cashback-rate" class="form-label">刷卡現金回饋率（%，選填）</label>
+              <input id="acc-cashback-rate" type="number" min="0" max="20" step="0.1" class="form-input" placeholder="例如：3.0">
+            </div>
+            <div class="form-field">
+              <label for="acc-cashback-cap" class="form-label">每月回饋上限（TWD，留空不限）</label>
+              <input id="acc-cashback-cap" type="number" min="0" step="50" class="form-input" placeholder="例如：1000">
+            </div>
           </div>
         </div>
 
@@ -1323,13 +1383,19 @@
             <input id="goal-deadline" type="date" class="form-input" required>
           </div>
         </div>
-        <div class="form-field">
-          <label for="goal-horizon" class="form-label">期限分類</label>
-          <select id="goal-horizon" class="form-select">
-            <option value="short">短期目標（1 年內）</option>
-            <option value="mid">中期目標（1–5 年）</option>
-            <option value="long">長期目標（5 年以上）</option>
-          </select>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="goal-horizon" class="form-label">期限分類</label>
+            <select id="goal-horizon" class="form-select">
+              <option value="short">短期目標（1 年內）</option>
+              <option value="mid">中期目標（1–5 年）</option>
+              <option value="long">長期目標（5 年以上）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="goal-jar-amount" class="form-label">小查罐保留額度（TWD，選填）</label>
+            <input id="goal-jar-amount" type="number" min="0" step="1000" class="form-input" placeholder="專款專用保留金額">
+          </div>
         </div>
         <div class="form-field">
           <span class="form-label">對應計入進度的帳戶（可多選）</span>

@@ -1205,6 +1205,117 @@
       });
   }
 
+  /**
+   * 計算銀行帳戶每月免費跨轉剩餘次數（永豐 DAWHO 概念）
+   */
+  function computeAccountFreeTransfers(accounts, transactions, targetMonthStr) {
+    const ym = targetMonthStr || new Date().toISOString().slice(0, 7);
+    const usedMap = {};
+    (transactions || []).forEach(function (tx) {
+      if (tx.type !== "transfer") return;
+      if ((tx.dateStr || "").slice(0, 7) !== ym) return;
+      if (tx.accountId) {
+        usedMap[tx.accountId] = (usedMap[tx.accountId] || 0) + 1;
+      }
+    });
+
+    const result = {};
+    (accounts || []).forEach(function (acc) {
+      const quota = Math.max(0, Math.round(Number(acc.freeTransferQuota) || 0));
+      if (quota > 0) {
+        const used = usedMap[acc.id] || 0;
+        result[acc.id] = {
+          quota: quota,
+          used: used,
+          remaining: Math.max(0, quota - used)
+        };
+      }
+    });
+    return result;
+  }
+
+  /**
+   * 計算信用卡本月預估累積刷卡回饋（國泰 CUBE 概念）
+   */
+  function computeCardCashbackSummary(accounts, transactions, targetMonthStr) {
+    const ym = targetMonthStr || new Date().toISOString().slice(0, 7);
+    const spentMap = {};
+    (transactions || []).forEach(function (tx) {
+      if (tx.type !== "expense") return;
+      if ((tx.dateStr || "").slice(0, 7) !== ym) return;
+      if (tx.accountId) {
+        spentMap[tx.accountId] = (spentMap[tx.accountId] || 0) + Math.abs(Math.round(Number(tx.amount) || 0));
+      }
+    });
+
+    let totalCashbackTwd = 0;
+    const byAccount = {};
+
+    (accounts || []).forEach(function (acc) {
+      if (acc.type !== "credit_card" || acc.archived) return;
+      const ratePct = Number(acc.cashbackRate) || 0;
+      if (ratePct <= 0) return;
+      const spentTwd = spentMap[acc.id] || 0;
+      const rawReward = Math.round((spentTwd * ratePct) / 100);
+      const cap = Number(acc.cashbackCap) > 0 ? Math.round(Number(acc.cashbackCap)) : Infinity;
+      const rewardTwd = Math.min(rawReward, cap);
+      totalCashbackTwd += rewardTwd;
+      byAccount[acc.id] = {
+        accountId: acc.id,
+        name: acc.name,
+        ratePct: ratePct,
+        capTwd: Number.isFinite(cap) ? cap : null,
+        spentTwd: spentTwd,
+        rewardTwd: rewardTwd
+      };
+    });
+
+    return {
+      month: ym,
+      totalCashbackTwd: totalCashbackTwd,
+      byAccount: byAccount
+    };
+  }
+
+  /**
+   * 計算連續記帳天數（Streak）與本月累計記帳天數（一銀 iLEO 打卡概念）
+   */
+  function computeLoggingStreak(transactions, todayStr) {
+    const today = todayStr || new Date().toISOString().slice(0, 10);
+    const curMonth = today.slice(0, 7);
+    const dateSet = new Set();
+    const monthDateSet = new Set();
+
+    (transactions || []).forEach(function (tx) {
+      const dStr = (tx.dateStr || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return;
+      dateSet.add(dStr);
+      if (dStr.slice(0, 7) === curMonth) {
+        monthDateSet.add(dStr);
+      }
+    });
+
+    let streak = 0;
+    let cursorMs = parseDateUtcMs(today);
+    if (Number.isFinite(cursorMs)) {
+      const todayKey = new Date(cursorMs).toISOString().slice(0, 10);
+      // 若今日尚未記帳，從昨天開始計算連續天數，不立即歸零
+      if (!dateSet.has(todayKey)) {
+        cursorMs -= 86400000;
+      }
+      while (dateSet.has(new Date(cursorMs).toISOString().slice(0, 10))) {
+        streak += 1;
+        cursorMs -= 86400000;
+      }
+    }
+
+    return {
+      streakDays: streak,
+      monthActiveDays: monthDateSet.size,
+      loggedToday: dateSet.has(today)
+    };
+  }
+
   return {
     CURRENCY_SCALE: CURRENCY_SCALE,
     DEFAULT_FX_RATES: DEFAULT_FX_RATES,
@@ -1224,6 +1335,9 @@
     computeRiskInsights: computeRiskInsights,
     computeFutureProjection: computeFutureProjection,
     computeDividendCalendar: computeDividendCalendar,
-    computeCreditCardCycles: computeCreditCardCycles
+    computeCreditCardCycles: computeCreditCardCycles,
+    computeAccountFreeTransfers: computeAccountFreeTransfers,
+    computeCardCashbackSummary: computeCardCashbackSummary,
+    computeLoggingStreak: computeLoggingStreak
   };
 });

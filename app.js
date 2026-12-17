@@ -109,6 +109,7 @@
     assets: [],
     budgets: {},
     recurringRules: [],
+    quickTemplates: [],
     goals: [],
     allocationTargets: {
       targets: { equity: 50, bond: 15, crypto: 5, cash: 15, fx: 5, other: 10 },
@@ -496,6 +497,7 @@
       assets: state.assets,
       budgets: state.budgets,
       recurringRules: state.recurringRules,
+      quickTemplates: state.quickTemplates,
       goals: state.goals,
       allocationTargets: state.allocationTargets,
       snapshots: state.snapshots,
@@ -525,6 +527,7 @@
       state.assets = Array.isArray(existing.assets) ? existing.assets : [];
       state.budgets = existing.budgets && typeof existing.budgets === "object" ? existing.budgets : {};
       state.recurringRules = Array.isArray(existing.recurringRules) ? existing.recurringRules : [];
+      state.quickTemplates = Array.isArray(existing.quickTemplates) ? existing.quickTemplates : getDefaultQuickTemplates();
       state.goals = Array.isArray(existing.goals) ? existing.goals : [];
       state.allocationTargets = existing.allocationTargets || {
         targets: { equity: 60, cash: 20, fx: 10, other: 10 },
@@ -553,6 +556,7 @@
       state.assets = [];
       state.budgets = {};
       state.recurringRules = [];
+      state.quickTemplates = getDefaultQuickTemplates();
       state.goals = [];
       state.snapshots = [];
       state.marketPrices = {};
@@ -741,6 +745,19 @@
         state.goals = snap.docs.map(function (d) {
           return Object.assign({ id: d.id }, d.data());
         });
+        renderAll();
+      })
+    );
+
+    state.unsubscribers.push(
+      userRef.collection("quickTemplates").onSnapshot(function (snap) {
+        if (snap.empty) {
+          state.quickTemplates = getDefaultQuickTemplates();
+        } else {
+          state.quickTemplates = snap.docs.map(function (d) {
+            return Object.assign({ id: d.id }, d.data());
+          });
+        }
         renderAll();
       })
     );
@@ -1205,6 +1222,26 @@
       dismissBtn.hidden = true;
     }
 
+    // 連續記帳天數打卡（一銀 iLEO 概念）
+    const streakInfo = Engine.computeLoggingStreak(state.transactions, model.todayStr);
+    container.appendChild(
+      el("div", { className: "alert-box" }, [
+        el("strong", {
+          textContent:
+            "🔥 連續記帳 " +
+            streakInfo.streakDays +
+            " 天｜本月已記帳 " +
+            streakInfo.monthActiveDays +
+            " 天"
+        }),
+        el("p", {
+          textContent: streakInfo.loggedToday
+            ? "今日已完成記帳打卡，繼續保持良好的理財習慣！"
+            : "今日尚未記帳，點擊右下角「＋」只需 1 鍵即可完成今日打卡。"
+        })
+      ])
+    );
+
     // 偏離門檻提醒（F4 驗收條件）
     model.allocation.driftedRows.forEach(function (dr) {
       const actionWord = dr.rebalanceDeltaTwd > 0 ? "增加配置 " : "減少配置 ";
@@ -1408,6 +1445,17 @@
     }
     const cntEl = document.getElementById("tx-report-count");
     if (cntEl) cntEl.textContent = "共 " + curRep.recordCount + " 筆收支（不含轉帳／調整）";
+
+    const cbEl = document.getElementById("tx-report-cashback");
+    if (cbEl) {
+      const cbSummary = Engine.computeCardCashbackSummary(state.accounts, state.transactions, state.txMonth);
+      if (cbSummary.totalCashbackTwd > 0) {
+        cbEl.textContent = "💳 本月預估已賺刷卡回饋：" + formatTwd(cbSummary.totalCashbackTwd, true);
+        cbEl.hidden = false;
+      } else {
+        cbEl.hidden = true;
+      }
+    }
 
     // 更新篩選下拉選單
     populateTxFilterOptions();
@@ -1678,6 +1726,43 @@
                   "繳款日 " + acc.dueDay + " 日（剩 " + cycleInfo.daysToDue + " 天）"
                 );
               }
+            }
+          }
+          if (acc.type === "credit_card" && Number(acc.cashbackRate) > 0) {
+            const cbInfo = Engine.computeCardCashbackSummary(
+              [acc],
+              state.transactions,
+              model.todayStr.slice(0, 7)
+            ).byAccount[acc.id];
+            if (cbInfo) {
+              subMeta.push(
+                "回饋率 " + cbInfo.ratePct + "%（本月預估賺 " + formatTwd(cbInfo.rewardTwd, false) + "）"
+              );
+            }
+          }
+          if (!ab.isLiability) {
+            const ftMap = Engine.computeAccountFreeTransfers(
+              [acc],
+              state.transactions,
+              model.todayStr.slice(0, 7)
+            );
+            if (ftMap[acc.id]) {
+              subMeta.push(
+                "免費跨轉剩 " + ftMap[acc.id].remaining + "/" + ftMap[acc.id].quota + " 次"
+              );
+            }
+            // Richart 小查罐：計算此帳戶已分配給理財目標的保留額度
+            const jarReserved = state.goals.reduce(function (s, g) {
+              if (Array.isArray(g.accountIds) && g.accountIds.indexOf(acc.id) !== -1) {
+                return s + Math.max(0, Math.round(Number(g.jarAmount) || 0));
+              }
+              return s;
+            }, 0);
+            if (jarReserved > 0) {
+              const freeTwd = Math.max(0, ab.signedTwd - jarReserved);
+              subMeta.push(
+                "小查罐保留 " + formatTwd(jarReserved, false) + " · 自由餘額 " + formatTwd(freeTwd, false)
+              );
             }
           }
           if (acc.archived) subMeta.push("已封存");
@@ -3428,6 +3513,76 @@
     }
   }
 
+  function getDefaultQuickTemplates() {
+    return [
+      { id: "tpl_coffee", label: "☕ 咖啡 85", type: "expense", amount: 85, categoryId: "cat_exp_food", note: "咖啡" },
+      { id: "tpl_lunch", label: "🍱 午餐 120", type: "expense", amount: 120, categoryId: "cat_exp_food", note: "午餐" },
+      { id: "tpl_mrt", label: "🚆 通勤 30", type: "expense", amount: 30, categoryId: "cat_exp_transport", note: "捷運通勤" }
+    ];
+  }
+
+  function renderQuickTemplatesStrip() {
+    const box = document.getElementById("quick-template-box");
+    const strip = document.getElementById("quick-template-strip");
+    if (!box || !strip) return;
+    clearNode(strip);
+
+    const list = state.quickTemplates && state.quickTemplates.length
+      ? state.quickTemplates
+      : getDefaultQuickTemplates();
+    box.hidden = false;
+
+    list.forEach(function (tpl) {
+      const chipWrap = el("div", { className: "row-actions", style: "align-items:center;" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          textContent: tpl.label,
+          onClick: function () {
+            const fromSel = document.getElementById("quick-tx-account");
+            const accId = (fromSel && fromSel.value) || (state.accounts[0] && state.accounts[0].id) || "";
+            if (!accId) {
+              showToast("請先建立至少一個帳戶");
+              return;
+            }
+            const acc = state.accounts.find(function (a) { return a.id === accId; });
+            const cur = (acc && acc.currency) || "TWD";
+            localStorage.setItem(LOCAL_KEYS.lastAccountId, accId);
+            closeModal("modal-quick-tx");
+            saveDoc("transactions", null, {
+              type: tpl.type || "expense",
+              amount: Engine.toMinorUnits(Number(tpl.amount) || 0, cur),
+              currency: cur,
+              accountId: accId,
+              toAccountId: "",
+              categoryId: tpl.categoryId || "cat_exp_other",
+              dateStr: document.getElementById("quick-tx-date").value || getTaipeiTodayStr(),
+              note: tpl.note || tpl.label,
+              tags: ["一鍵記帳"]
+            }).then(function () {
+              showToast("⚡ 已一鍵記帳：" + tpl.label);
+            });
+          }
+        })
+      ]);
+
+      if (String(tpl.id).indexOf("tpl_") !== 0) {
+        chipWrap.appendChild(
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            textContent: "✕",
+            "aria-label": "刪除常用模板",
+            onClick: function () {
+              deleteDoc("quickTemplates", tpl.id);
+            }
+          })
+        );
+      }
+      strip.appendChild(chipWrap);
+    });
+  }
+
   function openQuickTxModal(editTx) {
     const errEl = document.getElementById("quick-tx-error");
     if (errEl) errEl.hidden = true;
@@ -3441,6 +3596,9 @@
     const advEl = document.getElementById("quick-tx-advanced");
 
     populateAccountSelects(editTx ? editTx.accountId : null);
+    renderQuickTemplatesStrip();
+    const tplBox = document.getElementById("quick-template-box");
+    if (tplBox) tplBox.hidden = Boolean(editTx);
 
     if (editTx) {
       titleEl.textContent = "編輯記帳紀錄";
@@ -3544,6 +3702,8 @@
       ? editGoal.deadline
       : shiftMonthStr(getTaipeiTodayStr().slice(0, 7), 12) + "-01";
     document.getElementById("goal-horizon").value = editGoal ? editGoal.horizon || "mid" : "mid";
+    document.getElementById("goal-jar-amount").value =
+      editGoal && editGoal.jarAmount ? editGoal.jarAmount : "";
 
     const selectedIds = editGoal && Array.isArray(editGoal.accountIds) ? editGoal.accountIds : [];
     const boxWrap = document.getElementById("goal-account-checkboxes");
@@ -3782,8 +3942,17 @@
       : true;
     document.getElementById("acc-billing-day").value = editAcc && editAcc.billingDay ? editAcc.billingDay : "";
     document.getElementById("acc-due-day").value = editAcc && editAcc.dueDay ? editAcc.dueDay : "";
-    document.getElementById("acc-credit-cycle-wrap").hidden =
-      (editAcc ? editAcc.type : "checking") !== "credit_card";
+    document.getElementById("acc-cashback-rate").value =
+      editAcc && editAcc.cashbackRate ? editAcc.cashbackRate : "";
+    document.getElementById("acc-cashback-cap").value =
+      editAcc && editAcc.cashbackCap ? editAcc.cashbackCap : "";
+    document.getElementById("acc-free-transfers").value =
+      editAcc && editAcc.freeTransferQuota ? editAcc.freeTransferQuota : "";
+
+    const accTypeNow = editAcc ? editAcc.type : "checking";
+    const isLiabNow = Engine.isLiabilityAccountType(accTypeNow);
+    document.getElementById("acc-credit-cycle-wrap").hidden = accTypeNow !== "credit_card";
+    document.getElementById("acc-free-transfer-wrap").hidden = isLiabNow;
     openModal("modal-account");
   }
 
@@ -4385,6 +4554,7 @@
         "assets",
         "budgets",
         "recurringRules",
+        "quickTemplates",
         "goals",
         "allocationTargets",
         "snapshots"
@@ -4655,6 +4825,9 @@
       const includeInNetWorth = document.getElementById("acc-include-nw").checked;
       const billingDayRaw = Number(document.getElementById("acc-billing-day").value);
       const dueDayRaw = Number(document.getElementById("acc-due-day").value);
+      const cashbackRateRaw = Number(document.getElementById("acc-cashback-rate").value);
+      const cashbackCapRaw = Number(document.getElementById("acc-cashback-cap").value);
+      const freeTransferRaw = Number(document.getElementById("acc-free-transfers").value);
 
       if (!name) {
         err.textContent = "請輸入帳戶名稱";
@@ -4673,6 +4846,9 @@
         includeInNetWorth: includeInNetWorth,
         billingDay: type === "credit_card" && billingDayRaw >= 1 && billingDayRaw <= 28 ? Math.round(billingDayRaw) : null,
         dueDay: type === "credit_card" && dueDayRaw >= 1 && dueDayRaw <= 28 ? Math.round(dueDayRaw) : null,
+        cashbackRate: type === "credit_card" && cashbackRateRaw > 0 ? cashbackRateRaw : 0,
+        cashbackCap: type === "credit_card" && cashbackCapRaw > 0 ? Math.round(cashbackCapRaw) : null,
+        freeTransferQuota: !Engine.isLiabilityAccountType(type) && freeTransferRaw > 0 ? Math.round(freeTransferRaw) : 0,
         archived: false
       }).then(function () {
         showToast("已儲存帳戶：" + name);
@@ -5018,6 +5194,7 @@
       const targetAmount = Math.round(Number(document.getElementById("goal-target").value) || 0);
       const deadline = document.getElementById("goal-deadline").value;
       const horizon = document.getElementById("goal-horizon").value;
+      const jarAmount = Math.max(0, Math.round(Number(document.getElementById("goal-jar-amount").value) || 0));
       const accountIds = [];
       document.querySelectorAll("#goal-account-checkboxes input:checked").forEach(function (chk) {
         accountIds.push(chk.value);
@@ -5035,6 +5212,7 @@
         targetAmount: targetAmount,
         deadline: deadline,
         horizon: horizon,
+        jarAmount: jarAmount,
         accountIds: accountIds
       }).then(function () {
         showToast("已儲存理財目標：" + name);
@@ -5068,9 +5246,41 @@
       showToast(state.privacyMask ? "已開啟隱私遮罩（金額已隱藏）" : "已恢復顯示金額");
     });
 
-    // 信用卡結帳日區塊動態顯示
+    // 信用卡結帳日與存款免費跨轉區塊動態顯示
     document.getElementById("acc-type").addEventListener("change", function (e) {
-      document.getElementById("acc-credit-cycle-wrap").hidden = e.target.value !== "credit_card";
+      const t = e.target.value;
+      document.getElementById("acc-credit-cycle-wrap").hidden = t !== "credit_card";
+      document.getElementById("acc-free-transfer-wrap").hidden = Engine.isLiabilityAccountType(t);
+    });
+
+    // 存為一鍵常用記帳模板
+    document.getElementById("btn-save-as-template").addEventListener("click", function () {
+      const rawVal = Number(document.getElementById("quick-tx-amount").value);
+      if (!Number.isFinite(rawVal) || rawVal <= 0) {
+        showToast("請先輸入金額再存為常用模板");
+        return;
+      }
+      if (state.quickTxType !== "expense" && state.quickTxType !== "income") {
+        showToast("僅支援將支出或收入存為一鍵常用模板");
+        return;
+      }
+      const cat = state.categories.find(function (c) { return c.id === state.quickTxCategoryId; });
+      const note = document.getElementById("quick-tx-note").value.trim() || (cat ? cat.name : "常用");
+      const label = (cat ? cat.icon + " " : "⚡ ") + note + " " + Math.round(rawVal);
+
+      if (!state.quickTemplates || state.quickTemplates.length === 0) {
+        state.quickTemplates = getDefaultQuickTemplates();
+      }
+      saveDoc("quickTemplates", null, {
+        label: label,
+        type: state.quickTxType,
+        amount: Math.round(rawVal),
+        categoryId: state.quickTxCategoryId,
+        note: note
+      }).then(function () {
+        renderQuickTemplatesStrip();
+        showToast("⭐ 已新增一鍵記帳模板：" + label);
+      });
     });
 
     // 年度股利日曆切換

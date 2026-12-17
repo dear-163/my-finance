@@ -320,6 +320,41 @@ let passed = 0;
   assert.equal(ccCycles[0].unbilledSpentTwd, 2500);
   assert.equal(ccCycles[0].daysToDue, 3);
   assert.equal(ccCycles[0].isDueSoon, true);
+
+  // 免費跨轉次數追蹤（DAWHO 概念）
+  const ftMap = Engine.computeAccountFreeTransfers(
+    [{ id: "b1", freeTransferQuota: 20 }],
+    [
+      { type: "transfer", accountId: "b1", dateStr: "2026-12-03" },
+      { type: "transfer", accountId: "b1", dateStr: "2026-12-10" },
+      { type: "transfer", accountId: "b1", dateStr: "2026-11-30" }
+    ],
+    "2026-12"
+  );
+  assert.equal(ftMap.b1.used, 2);
+  assert.equal(ftMap.b1.remaining, 18);
+
+  // 信用卡回饋累計（CUBE 概念，含上限）
+  const cbSum = Engine.computeCardCashbackSummary(
+    [{ id: "cc1", name: "CUBE", type: "credit_card", cashbackRate: 3, cashbackCap: 500, archived: false }],
+    [{ type: "expense", accountId: "cc1", amount: 20000, dateStr: "2026-12-15" }],
+    "2026-12"
+  );
+  assert.equal(cbSum.totalCashbackTwd, 500); // 20000 * 3% = 600，受上限 500 限制
+
+  // 連續記帳打卡天數（iLEO 概念）
+  const streak = Engine.computeLoggingStreak(
+    [
+      { dateStr: "2026-12-15" },
+      { dateStr: "2026-12-16" },
+      { dateStr: "2026-12-17" },
+      { dateStr: "2026-12-10" }
+    ],
+    "2026-12-17"
+  );
+  assert.equal(streak.streakDays, 3);
+  assert.equal(streak.monthActiveDays, 4);
+  assert.equal(streak.loggedToday, true);
 }
 
 console.log(`✅ 全部 ${passed}/10 組投資績效與 XIRR 人工驗算案例（誤差 < 0.01 個百分點）及 F1–F5 驗收條件測試通過！`);

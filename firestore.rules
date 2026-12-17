@@ -33,6 +33,7 @@ service cloud.firestore {
             'allocationTargets',
             'budgets',
             'recurringRules',
+            'quickTemplates',
             'goals',
             'snapshots'
           ];

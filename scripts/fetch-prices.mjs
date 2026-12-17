@@ -227,8 +227,47 @@ async function main() {
       );
     }
     console.log(`匯率同步完成：更新 ${fxList.length} 組幣別`);
+
+    // 同步常見加密貨幣即時價格（換算為 TWD 寫入 marketPrices）
+    const usdFx = fxList.find((x) => x.id === "USD_TWD");
+    const usdTwd = usdFx && usdFx.rate > 0 ? usdFx.rate : 32.5;
+    const cryptoSyms = ["BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE"];
+    const cryptoNames = {
+      BTC: "比特幣 Bitcoin",
+      ETH: "以太幣 Ethereum",
+      SOL: "Solana",
+      BNB: "BNB",
+      XRP: "Ripple",
+      ADA: "Cardano",
+      DOGE: "Dogecoin"
+    };
+    const todayIso = new Date().toISOString().slice(0, 10);
+    let cryptoCount = 0;
+
+    for (const cSym of cryptoSyms) {
+      try {
+        const res = await fetch(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${cSym}USDT`);
+        if (!res.ok) continue;
+        const data = await res.json();
+        const usdPrice = Number(data.price);
+        if (Number.isFinite(usdPrice) && usdPrice > 0) {
+          await db.collection("marketPrices").doc(cSym).set(
+            {
+              name: cryptoNames[cSym] || cSym,
+              close: Math.round(usdPrice * usdTwd),
+              priceDate: todayIso,
+              source: "Binance Public API",
+              fetchedAt: admin.firestore.FieldValue.serverTimestamp()
+            },
+            { merge: true }
+          );
+          cryptoCount += 1;
+        }
+      } catch (_) {}
+    }
+    console.log(`加密貨幣同步完成：更新 ${cryptoCount} 檔`);
   } catch (err) {
-    console.warn("匯率同步略過（保留舊值）：", err.message);
+    console.warn("匯率／加密貨幣同步略過（保留舊值）：", err.message);
   }
 }
 

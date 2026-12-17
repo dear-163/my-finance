@@ -4846,7 +4846,9 @@
     if (state.mode === "local") {
       state.marketPrices = Object.assign({}, state.marketPrices, {
         "0050": { name: "元大台灣50", close: 192.5, priceDate: today, source: "TWSE 測試收盤價" },
-        "2330": { name: "台積電", close: 1065, priceDate: today, source: "TWSE 測試收盤價" }
+        "2330": { name: "台積電", close: 1065, priceDate: today, source: "TWSE 測試收盤價" },
+        "00679B": { name: "元大美債20年", close: 27.1, priceDate: today, source: "TPEx 測試收盤價" },
+        "BTC": { name: "比特幣 Bitcoin", close: 3100000, priceDate: today, source: "Binance 測試報價" }
       });
       const pastMonths = [-5, -4, -3, -2, -1];
       pastMonths.forEach(function (mOffset, idx) {
@@ -5420,6 +5422,9 @@
         date: date,
         accountId: accountId
       }).then(function () {
+        if (inferredClass === "crypto" && !state.marketPrices[symbol]) {
+          refreshLiveCryptoAndFxQuotes(false);
+        }
         showToast("已儲存投資交易，績效與 XIRR 已重新計算");
       });
     });
@@ -5738,6 +5743,71 @@
       renderAll();
       showToast("已將 " + sym + " 即時市價（" + formatTwd(twdPrice, false) + "）套用至投資組合！");
     });
+
+    document.getElementById("btn-refresh-live-quotes").addEventListener("click", function () {
+      refreshLiveCryptoAndFxQuotes(true);
+    });
+  }
+
+  async function refreshLiveCryptoAndFxQuotes(showMessage) {
+    let usdTwd = (state.fxRates.USD_TWD && Number(state.fxRates.USD_TWD.rate)) || 32.5;
+    try {
+      const fxRes = await fetch("https://open.er-api.com/v6/latest/TWD");
+      if (fxRes.ok) {
+        const fxJson = await fxRes.json();
+        const today = getTaipeiTodayStr();
+        if (fxJson && fxJson.rates && fxJson.rates.USD > 0) {
+          usdTwd = Math.round((1 / fxJson.rates.USD) * 10000) / 10000;
+          state.fxRates.USD_TWD = { rate: usdTwd, rateDate: today, source: "ExchangeRate OpenAPI" };
+        }
+        if (fxJson && fxJson.rates && fxJson.rates.JPY > 0) {
+          state.fxRates.JPY_TWD = {
+            rate: Math.round((1 / fxJson.rates.JPY) * 100000) / 100000,
+            rateDate: today,
+            source: "ExchangeRate OpenAPI"
+          };
+        }
+      }
+    } catch (_) {}
+
+    const cryptoSyms = new Set(["BTC", "ETH", "SOL"]);
+    state.trades.forEach(function (tr) {
+      const s = String(tr.symbol || "").trim().toUpperCase();
+      if (tr.assetClass === "crypto" || /^(BTC|ETH|SOL|BNB|XRP|ADA|DOGE)$/.test(s)) {
+        cryptoSyms.add(s);
+      }
+    });
+
+    let updated = 0;
+    const todayStr = getTaipeiTodayStr();
+    for (const sym of cryptoSyms) {
+      try {
+        const pair = /USDT$/.test(sym) ? sym : sym + "USDT";
+        const res = await fetch("https://data-api.binance.vision/api/v3/ticker/price?symbol=" + encodeURIComponent(pair));
+        if (!res.ok) continue;
+        const data = await res.json();
+        const usd = Number(data.price);
+        if (Number.isFinite(usd) && usd > 0) {
+          state.marketPrices[sym] = {
+            name: SYMBOL_NAMES[sym] || sym,
+            close: Math.round(usd * usdTwd),
+            priceDate: todayStr,
+            source: "Binance Live"
+          };
+          updated += 1;
+        }
+      } catch (_) {}
+    }
+
+    if (state.mode === "local") saveLocalStore();
+    renderAll();
+    if (showMessage) {
+      showToast(
+        updated > 0
+          ? "已即時更新匯率與 " + updated + " 檔加密貨幣最新報價（台股每日 15:30 由排程更新）"
+          : "已更新參考匯率（台股每日 15:30 由排程更新）"
+      );
+    }
   }
 
   /* ==================== PWA Service Worker 註冊 ==================== */

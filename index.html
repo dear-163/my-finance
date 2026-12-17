@@ -56,6 +56,22 @@
           <span class="nav-icon" aria-hidden="true">📈</span>
           <span>投資績效</span>
         </a>
+        <a href="#/budget" class="nav-item" data-route="/budget">
+          <span class="nav-icon" aria-hidden="true">💳</span>
+          <span>預算與週期</span>
+        </a>
+        <a href="#/goals" class="nav-item" data-route="/goals">
+          <span class="nav-icon" aria-hidden="true">🏁</span>
+          <span>理財目標</span>
+        </a>
+        <a href="#/insights" class="nav-item" data-route="/insights">
+          <span class="nav-icon" aria-hidden="true">🩺</span>
+          <span>風險健檢</span>
+        </a>
+        <a href="#/projection" class="nav-item" data-route="/projection">
+          <span class="nav-icon" aria-hidden="true">🔮</span>
+          <span>未來試算</span>
+        </a>
         <a href="#/settings" class="nav-item" data-route="/settings">
           <span class="nav-icon" aria-hidden="true">⚙️</span>
           <span>設定與匯出</span>
@@ -468,6 +484,13 @@
 
       <!-- ==================== 7. 設定與資料主權 (#/settings) ==================== -->
       <section id="view-settings" class="view-page" aria-labelledby="settings-page-title" hidden>
+        <div class="mobile-subtabs mobile-subtabs--scroll" aria-label="進階功能切換">
+          <a href="#/budget" class="subtab">預算與週期</a>
+          <a href="#/goals" class="subtab">理財目標</a>
+          <a href="#/insights" class="subtab">風險健檢</a>
+          <a href="#/projection" class="subtab">未來試算</a>
+          <a href="#/settings" class="subtab is-active">設定與匯出</a>
+        </div>
         <div class="page-header">
           <div>
             <h1 id="settings-page-title" class="page-title">設定、分類管理與資料主權</h1>
@@ -537,6 +560,248 @@
           </form>
 
           <div id="categories-manage-list" class="stack-sm"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 8. 預算管理與週期性收支 (#/budget) ==================== -->
+      <section id="view-budget" class="view-page" aria-labelledby="budget-page-title" hidden>
+        <div class="mobile-subtabs mobile-subtabs--scroll" aria-label="進階功能切換">
+          <a href="#/budget" class="subtab is-active">預算與週期</a>
+          <a href="#/goals" class="subtab">理財目標</a>
+          <a href="#/insights" class="subtab">風險健檢</a>
+          <a href="#/projection" class="subtab">未來試算</a>
+          <a href="#/settings" class="subtab">設定與匯出</a>
+        </div>
+
+        <div class="page-header">
+          <div>
+            <h1 id="budget-page-title" class="page-title">每月預算與固定週期收支</h1>
+            <p class="page-subtitle">達 80%／100% 時於系統內即時提醒；固定薪資、房租與訂閱可自動記帳</p>
+          </div>
+          <div class="month-switcher" role="group" aria-label="切換預算月份">
+            <button id="btn-budget-prev-month" type="button" class="btn btn-secondary btn-sm" aria-label="上個月">◀</button>
+            <strong id="budget-month-label" class="month-label">2026 年 12 月</strong>
+            <button id="btn-budget-next-month" type="button" class="btn btn-secondary btn-sm" aria-label="下個月">▶</button>
+          </div>
+        </div>
+
+        <div class="two-col-grid section-gap">
+          <!-- 總預算設定與進度 -->
+          <div class="card">
+            <h2 class="card-title">當月總預算設定與執行率</h2>
+            <div id="budget-total-progress-wrap" class="progress-summary-box"></div>
+            <form id="form-budget" class="form-stack" novalidate>
+              <div class="form-field">
+                <label for="budget-total-input" class="form-label">本月總支出預算（TWD）</label>
+                <input id="budget-total-input" type="number" min="0" step="100" class="form-input" placeholder="例如：35000">
+              </div>
+              <label class="checkbox-inline">
+                <input id="budget-rollover-chk" type="checkbox">
+                <span>將上月未用完之總預算餘額滾入本月</span>
+              </label>
+              <div id="budget-category-inputs" class="budget-cat-grid"></div>
+              <button type="submit" class="btn btn-primary">儲存本月預算設定</button>
+            </form>
+          </div>
+
+          <!-- 分類預算進度條 -->
+          <div class="card">
+            <h2 class="card-title">各分類預算使用進度</h2>
+            <p class="muted-note">達 80% 顯示預警、達 100% 顯示超支警示（無任何行銷推播）</p>
+            <div id="budget-category-bars" class="stack-sm" style="margin-top:12px;"></div>
+          </div>
+        </div>
+
+        <!-- 固定／週期性收支規則 -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">固定／週期性收支自動記帳（F1 進階）</h2>
+              <p class="muted-note">設定每月固定扣款或入帳日（1–28 日），開啟系統時自動為當月補記尚未入帳的項目</p>
+            </div>
+            <button id="btn-open-add-recurring" type="button" class="btn btn-primary btn-sm">＋ 新增週期項目</button>
+          </div>
+          <div id="recurring-list-container" class="stack-sm"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 9. 理財目標追蹤 (#/goals) ==================== -->
+      <section id="view-goals" class="view-page" aria-labelledby="goals-page-title" hidden>
+        <div class="mobile-subtabs mobile-subtabs--scroll" aria-label="進階功能切換">
+          <a href="#/budget" class="subtab">預算與週期</a>
+          <a href="#/goals" class="subtab is-active">理財目標</a>
+          <a href="#/insights" class="subtab">風險健檢</a>
+          <a href="#/projection" class="subtab">未來試算</a>
+          <a href="#/settings" class="subtab">設定與匯出</a>
+        </div>
+
+        <div class="page-header">
+          <div>
+            <h1 id="goals-page-title" class="page-title">短／中／長期理財目標追蹤</h1>
+            <p class="page-subtitle">綁定對應存款或投資帳戶，自動計算達成進度與每月平均需存金額</p>
+          </div>
+          <button id="btn-open-add-goal" type="button" class="btn btn-primary">＋ 新增理財目標</button>
+        </div>
+
+        <div id="goals-container" class="stack-md"></div>
+      </section>
+
+      <!-- ==================== 10. 財務健檢與風險指標 (#/insights) ==================== -->
+      <section id="view-insights" class="view-page" aria-labelledby="insights-page-title" hidden>
+        <div class="mobile-subtabs mobile-subtabs--scroll" aria-label="進階功能切換">
+          <a href="#/budget" class="subtab">預算與週期</a>
+          <a href="#/goals" class="subtab">理財目標</a>
+          <a href="#/insights" class="subtab is-active">風險健檢</a>
+          <a href="#/projection" class="subtab">未來試算</a>
+          <a href="#/settings" class="subtab">設定與匯出</a>
+        </div>
+
+        <div class="page-header">
+          <div>
+            <h1 id="insights-page-title" class="page-title">財務安全與投資風險健檢</h1>
+            <p class="page-subtitle">評估緊急預備金可撐月數、單一持股集中度、淨值最大回撤與加碼配置模擬</p>
+          </div>
+        </div>
+
+        <div class="kpi-row-4 section-gap">
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">緊急預備金可撐月數</span>
+            <strong id="insight-emergency-months" class="kpi-num">--</strong>
+            <span id="insight-emergency-detail" class="kpi-sub">現金活存 ÷ 近 6 月平均支出</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">最高單一標的集中度</span>
+            <strong id="insight-top-concentration" class="kpi-num">--</strong>
+            <span id="insight-concentration-status" class="kpi-sub">門檻 20%</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">歷史淨值最大回撤（MDD）</span>
+            <strong id="insight-mdd" class="kpi-num">--</strong>
+            <span id="insight-mdd-sub" class="kpi-sub">依每日淨值快照計算</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">淨值年化波動度</span>
+            <strong id="insight-vol" class="kpi-num">--</strong>
+            <span class="kpi-sub">樣本越多越具參考性</span>
+          </div>
+        </div>
+
+        <div class="two-col-grid">
+          <!-- 持股集中度列表 -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">單一標的集中度分析</h2>
+                <p class="muted-note">超過警戒門檻時提醒注意分散風險（不推薦具體標的）</p>
+              </div>
+              <label class="inline-threshold">
+                <span>警戒門檻 %</span>
+                <input id="insight-conc-threshold" type="number" min="5" max="100" step="1" value="20" class="form-input form-input--icon">
+              </label>
+            </div>
+            <div id="insight-concentration-list" class="stack-sm"></div>
+          </div>
+
+          <!-- 投入試算規劃模式 (F6) -->
+          <div class="card">
+            <h2 class="card-title">加碼投入配置預覽（試算不寫入帳務）</h2>
+            <p class="muted-note">模擬「若再投入 X 元到指定資產類別」，預覽調整後的資產配置比例變化</p>
+            <div class="form-row-2" style="margin:12px 0;">
+              <div class="form-field">
+                <label for="sim-invest-amount" class="form-label">預計再投入金額（TWD）</label>
+                <input id="sim-invest-amount" type="number" min="0" step="1000" value="100000" class="form-input">
+              </div>
+              <div class="form-field">
+                <label for="sim-invest-class" class="form-label">投入資產類別</label>
+                <select id="sim-invest-class" class="form-select">
+                  <option value="equity">股票與 ETF</option>
+                  <option value="cash">現金與台幣存款</option>
+                  <option value="fx">外幣存款與外幣資產</option>
+                  <option value="other">儲蓄險／不動產／其他</option>
+                </select>
+              </div>
+            </div>
+            <div id="sim-allocation-preview" class="stack-sm"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 11. 未來財務複利試算 (#/projection) ==================== -->
+      <section id="view-projection" class="view-page" aria-labelledby="proj-page-title" hidden>
+        <div class="mobile-subtabs mobile-subtabs--scroll" aria-label="進階功能切換">
+          <a href="#/budget" class="subtab">預算與週期</a>
+          <a href="#/goals" class="subtab">理財目標</a>
+          <a href="#/insights" class="subtab">風險健檢</a>
+          <a href="#/projection" class="subtab is-active">未來試算</a>
+          <a href="#/settings" class="subtab">設定與匯出</a>
+        </div>
+
+        <div class="page-header">
+          <div>
+            <h1 id="proj-page-title" class="page-title">未來 1–30 年財務複利試算（F10）</h1>
+            <p class="page-subtitle">依目前淨資產、每月投入結餘、假設報酬率與通膨率，推估實質購買力區間</p>
+          </div>
+        </div>
+
+        <div class="alert-box alert-box--warn section-gap">
+          <strong>⚠️ 重要說明（N3 原則）：此為依您輸入假設的數學複利試算，不是市場預測，亦不保證任何未來報酬。</strong>
+        </div>
+
+        <div class="two-col-grid section-gap">
+          <div class="card">
+            <h2 class="card-title">試算參數假設（預設保守情境）</h2>
+            <div class="form-stack">
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="proj-start-nw" class="form-label">起始淨資產（TWD）</label>
+                  <input id="proj-start-nw" type="number" step="1000" class="form-input">
+                </div>
+                <div class="form-field">
+                  <label for="proj-monthly-save" class="form-label">每月淨投入（TWD）</label>
+                  <input id="proj-monthly-save" type="number" step="500" class="form-input">
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="proj-rate" class="form-label">中性基準年化報酬率（%）</label>
+                  <input id="proj-rate" type="number" min="0" max="20" step="0.5" value="5" class="form-input">
+                </div>
+                <div class="form-field">
+                  <label for="proj-inflation" class="form-label">年化通膨率假設（%）</label>
+                  <input id="proj-inflation" type="number" min="0" max="10" step="0.5" value="2" class="form-input">
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="proj-years" class="form-label">試算年數：<strong id="proj-years-label">15</strong> 年（1–30 年）</label>
+                <input id="proj-years" type="range" min="1" max="30" value="15">
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="card-title">期末實質購買力三情境結果（已扣除通膨）</h2>
+            <div class="monthly-tri">
+              <div class="mini-stat">
+                <span class="mini-stat-label" id="proj-label-cons">保守情境（3%）</span>
+                <strong id="proj-val-cons" class="mini-stat-val">NT$ 0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label" id="proj-label-neut">中性情境（5%）</span>
+                <strong id="proj-val-neut" class="mini-stat-val">NT$ 0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label" id="proj-label-opt">樂觀情境（7%）</span>
+                <strong id="proj-val-opt" class="mini-stat-val">NT$ 0</strong>
+              </div>
+            </div>
+            <p class="muted-note">此為依您輸入假設的試算，不是預測，也不保證報酬。</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">未來淨資產實質購買力推估曲線</h2>
+          <div id="chart-projection" class="chart-box" role="img" aria-label="未來財務三情境試算折線圖"></div>
+          <p class="disclaimer-note">此為依您輸入假設的試算，不是預測，也不保證報酬。</p>
         </div>
       </section>
     </main>
@@ -885,6 +1150,101 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-primary" data-close-modal="modal-formula-trace">了解</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ==================== 彈出面板 6：新增／編輯週期性收支 ==================== -->
+  <div id="modal-recurring" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-recurring-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-recurring-title" class="modal-title">新增固定／週期性收支</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-recurring" aria-label="關閉">✕</button>
+      </div>
+      <form id="form-recurring" class="form-stack" novalidate>
+        <input id="rec-edit-id" type="hidden">
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="rec-title" class="form-label">項目名稱（必填）</label>
+            <input id="rec-title" type="text" class="form-input" maxlength="40" placeholder="例如：每月房租、薪資入帳" required>
+          </div>
+          <div class="form-field">
+            <label for="rec-type" class="form-label">收支類型</label>
+            <select id="rec-type" class="form-select">
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="rec-amount" class="form-label">金額</label>
+            <input id="rec-amount" type="number" min="1" step="1" class="form-input" required>
+          </div>
+          <div class="form-field">
+            <label for="rec-day" class="form-label">每月自動入帳日（1–28 日）</label>
+            <input id="rec-day" type="number" min="1" max="28" value="5" class="form-input" required>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="rec-category" class="form-label">分類</label>
+            <select id="rec-category" class="form-select" required></select>
+          </div>
+          <div class="form-field">
+            <label for="rec-account" class="form-label">帳戶</label>
+            <select id="rec-account" class="form-select" required></select>
+          </div>
+        </div>
+        <p id="rec-form-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-recurring">取消</button>
+          <button type="submit" class="btn btn-primary">儲存週期項目</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 彈出面板 7：新增／編輯理財目標 ==================== -->
+  <div id="modal-goal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-goal-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-goal-title" class="modal-title">新增理財目標</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-goal" aria-label="關閉">✕</button>
+      </div>
+      <form id="form-goal" class="form-stack" novalidate>
+        <input id="goal-edit-id" type="hidden">
+        <div class="form-field">
+          <label for="goal-name" class="form-label">目標名稱（必填）</label>
+          <input id="goal-name" type="text" class="form-input" maxlength="50" placeholder="例如：緊急預備金 30 萬、東京旅遊基金" required>
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="goal-target" class="form-label">目標金額（TWD）</label>
+            <input id="goal-target" type="number" min="1000" step="1000" class="form-input" required>
+          </div>
+          <div class="form-field">
+            <label for="goal-deadline" class="form-label">預計達成日期</label>
+            <input id="goal-deadline" type="date" class="form-input" required>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="goal-horizon" class="form-label">期限分類</label>
+          <select id="goal-horizon" class="form-select">
+            <option value="short">短期目標（1 年內）</option>
+            <option value="mid">中期目標（1–5 年）</option>
+            <option value="long">長期目標（5 年以上）</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <span class="form-label">對應計入進度的帳戶（可多選）</span>
+          <div id="goal-account-checkboxes" class="stack-sm"></div>
+        </div>
+        <p id="goal-form-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-goal">取消</button>
+          <button type="submit" class="btn btn-primary">儲存理財目標</button>
+        </div>
+      </form>
     </div>
   </div>
 

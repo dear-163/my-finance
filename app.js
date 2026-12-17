@@ -82,12 +82,14 @@
     route: "/",
     nwRange: "30",
     txMonth: getTaipeiTodayStr().slice(0, 7),
+    budgetMonth: getTaipeiTodayStr().slice(0, 7),
     quickTxType: "expense",
     quickTxCategoryId: "cat_exp_food",
     tradeSide: "buy",
     allocDimension: "class",
     manageCatKind: "expense",
     showArchivedAccounts: false,
+    concentrationThresholdPct: 20,
 
     // 核心資料集合
     accounts: [],
@@ -95,6 +97,9 @@
     transactions: [],
     trades: [],
     assets: [],
+    budgets: {},
+    recurringRules: [],
+    goals: [],
     allocationTargets: {
       targets: { equity: 60, cash: 20, fx: 10, other: 10 },
       driftThreshold: 5
@@ -110,7 +115,8 @@
 
     // ECharts 實例快取
     charts: {},
-    snapshotTimer: null
+    snapshotTimer: null,
+    recurringProcessing: false
   };
 
   /* ==================== 工具函式（嚴格防範 XSS，不使用 innerHTML 插入資料） ==================== */
@@ -454,6 +460,9 @@
       transactions: state.transactions,
       trades: state.trades,
       assets: state.assets,
+      budgets: state.budgets,
+      recurringRules: state.recurringRules,
+      goals: state.goals,
       allocationTargets: state.allocationTargets,
       snapshots: state.snapshots,
       marketPrices: state.marketPrices,
@@ -480,6 +489,9 @@
       state.transactions = Array.isArray(existing.transactions) ? existing.transactions : [];
       state.trades = Array.isArray(existing.trades) ? existing.trades : [];
       state.assets = Array.isArray(existing.assets) ? existing.assets : [];
+      state.budgets = existing.budgets && typeof existing.budgets === "object" ? existing.budgets : {};
+      state.recurringRules = Array.isArray(existing.recurringRules) ? existing.recurringRules : [];
+      state.goals = Array.isArray(existing.goals) ? existing.goals : [];
       state.allocationTargets = existing.allocationTargets || {
         targets: { equity: 60, cash: 20, fx: 10, other: 10 },
         driftThreshold: 5
@@ -505,6 +517,9 @@
       state.transactions = [];
       state.trades = [];
       state.assets = [];
+      state.budgets = {};
+      state.recurringRules = [];
+      state.goals = [];
       state.snapshots = [];
       state.marketPrices = {};
       state.fxRates = Object.assign({}, Engine.DEFAULT_FX_RATES);
@@ -512,6 +527,7 @@
     }
 
     setAuthMode("local");
+    processDueRecurringRules();
     renderAll();
     if (showMsg !== false) {
       showToast("已進入本機離線預覽模式（資料僅存於此瀏覽器）");
@@ -664,7 +680,38 @@
       })
     );
 
-    // 8. Public Market Prices & FX Rates (唯讀集合)
+    // 8. Budgets, Recurring Rules, Goals (v1.1)
+    state.unsubscribers.push(
+      userRef.collection("budgets").onSnapshot(function (snap) {
+        const bMap = {};
+        snap.docs.forEach(function (d) {
+          bMap[d.id] = d.data();
+        });
+        state.budgets = bMap;
+        renderAll();
+      })
+    );
+
+    state.unsubscribers.push(
+      userRef.collection("recurringRules").onSnapshot(function (snap) {
+        state.recurringRules = snap.docs.map(function (d) {
+          return Object.assign({ id: d.id }, d.data());
+        });
+        processDueRecurringRules();
+        renderAll();
+      })
+    );
+
+    state.unsubscribers.push(
+      userRef.collection("goals").onSnapshot(function (snap) {
+        state.goals = snap.docs.map(function (d) {
+          return Object.assign({ id: d.id }, d.data());
+        });
+        renderAll();
+      })
+    );
+
+    // 9. Public Market Prices & FX Rates (唯讀集合)
     state.unsubscribers.push(
       state.db.collection("marketPrices").onSnapshot(
         function (snap) {
@@ -741,6 +788,8 @@
     // Local preview mode
     if (collectionName === "allocationTargets" && id === "default") {
       state.allocationTargets = Object.assign({}, dataObj);
+    } else if (collectionName === "budgets") {
+      state.budgets[id] = Object.assign({}, dataObj);
     } else {
       const list = state[collectionName];
       if (Array.isArray(list)) {
@@ -844,6 +893,10 @@
     "/accounts",
     "/allocation",
     "/portfolio",
+    "/budget",
+    "/goals",
+    "/insights",
+    "/projection",
     "/settings"
   ]);
 
@@ -871,6 +924,10 @@
       "/accounts": "view-accounts",
       "/allocation": "view-allocation",
       "/portfolio": "view-portfolio",
+      "/budget": "view-budget",
+      "/goals": "view-goals",
+      "/insights": "view-insights",
+      "/projection": "view-projection",
       "/settings": "view-settings"
     };
 
@@ -879,14 +936,15 @@
       if (sec) sec.hidden = r !== route;
     });
 
-    // 更新導覽選單 active 狀態（手機底部「資產」涵蓋 /accounts 與 /allocation）
+    const moreRoutes = ["/settings", "/budget", "/goals", "/insights", "/projection"];
     document.querySelectorAll(".nav-item").forEach(function (a) {
       a.classList.toggle("is-active", a.dataset.route === route);
     });
     document.querySelectorAll(".bottom-nav-item").forEach(function (a) {
       const active =
         a.dataset.route === route ||
-        (a.dataset.route === "/accounts" && route === "/allocation");
+        (a.dataset.route === "/accounts" && route === "/allocation") ||
+        (a.dataset.route === "/settings" && moreRoutes.indexOf(route) !== -1);
       a.classList.toggle("is-active", active);
     });
 
@@ -940,6 +998,10 @@
     renderAccountsPage(model);
     renderAllocationPage(model);
     renderPortfolioPage(model);
+    renderBudgetPage(model);
+    renderGoalsPage(model);
+    renderInsightsPage(model);
+    renderProjectionPage(model);
     renderSettingsPage(model);
   }
 
@@ -1137,6 +1199,73 @@
         ])
       );
     });
+
+    // 預算 80% / 100% 警示（F9）
+    const curMonth = model.todayStr.slice(0, 7);
+    const prevMonth = shiftMonthStr(curMonth, -1);
+    const curRep = Engine.computeMonthlyReport(state.transactions, curMonth, model.categoriesMap, state.fxRates);
+    const prevRep = Engine.computeMonthlyReport(state.transactions, prevMonth, model.categoriesMap, state.fxRates);
+    const budgetStatus = Engine.computeBudgetStatus(
+      getBudgetConfigForMonth(curMonth),
+      getBudgetConfigForMonth(prevMonth),
+      curRep,
+      prevRep,
+      state.categories
+    );
+    if (budgetStatus.totalLevel === "over" || budgetStatus.totalLevel === "warn") {
+      container.appendChild(
+        el("div", { className: "alert-box alert-box--warn" }, [
+          el("strong", {
+            textContent:
+              budgetStatus.totalLevel === "over"
+                ? "🚨 本月總預算已超支（" + budgetStatus.totalPct.toFixed(0) + "%）"
+                : "⚠️ 本月總預算使用率已達 " + budgetStatus.totalPct.toFixed(0) + "%"
+          }),
+          el("p", {
+            textContent:
+              "已支出 " +
+              formatTwd(budgetStatus.spentTotalTwd, false) +
+              "／本月預算 " +
+              formatTwd(budgetStatus.effectiveTotalTwd, false) +
+              "。"
+          })
+        ])
+      );
+    }
+
+    // 單一持股集中度警示（F7）
+    const riskSummary = Engine.computeRiskInsights(
+      model.accountBalances,
+      state.transactions,
+      model.portfolio,
+      state.snapshots,
+      state.fxRates,
+      model.todayStr,
+      state.concentrationThresholdPct
+    );
+    if (riskSummary.concentratedAlerts.length > 0) {
+      const top = riskSummary.concentratedAlerts[0];
+      container.appendChild(
+        el("div", { className: "alert-box alert-box--warn" }, [
+          el("strong", {
+            textContent:
+              "📊 持股集中度提醒：「" +
+              top.symbol +
+              " " +
+              top.name +
+              "」佔投資部位 " +
+              top.sharePct.toFixed(1) +
+              "%"
+          }),
+          el("p", {
+            textContent:
+              "已超過設定門檻 " +
+              riskSummary.concentrationThresholdPct +
+              "%，可至「風險健檢」檢視集中度與加碼分散試算。"
+          })
+        ])
+      );
+    }
 
     // 價格過期提醒（F5 / N4 驗收條件）
     if (model.portfolio.staleHoldingsCount > 0) {
@@ -1974,7 +2103,607 @@
     }
   }
 
-  /* ==================== 6. 設定與分類管理渲染 (#/settings) ==================== */
+  /* ==================== 6. 預算管理與週期性收支 (#/budget) ==================== */
+  function getBudgetConfigForMonth(yyyymm) {
+    if (state.budgets && state.budgets[yyyymm]) return state.budgets[yyyymm];
+    if (state.budgets && state.budgets.default) return state.budgets.default;
+    return { total: 0, byCategory: {}, rollover: false };
+  }
+
+  async function processDueRecurringRules() {
+    if (state.recurringProcessing) return;
+    if (state.mode !== "cloud" && state.mode !== "local") return;
+    if (!Array.isArray(state.recurringRules) || state.recurringRules.length === 0) return;
+
+    state.recurringProcessing = true;
+    try {
+      const todayStr = getTaipeiTodayStr();
+      const curMonth = todayStr.slice(0, 7);
+      const todayDay = Number(todayStr.slice(8, 10));
+      let createdCount = 0;
+
+      for (let i = 0; i < state.recurringRules.length; i++) {
+        const rule = state.recurringRules[i];
+        if (!rule.enabled) continue;
+        const targetDay = Math.min(28, Math.max(1, Number(rule.dayOfMonth) || 1));
+        if (todayDay < targetDay) continue;
+        if (rule.lastAppliedMonth === curMonth) continue;
+
+        const txId = "rec_" + rule.id + "_" + curMonth.replace("-", "");
+        const alreadyExists = state.transactions.some(function (t) {
+          return t.id === txId;
+        });
+        if (!alreadyExists) {
+          const dateStr = curMonth + "-" + String(targetDay).padStart(2, "0");
+          const acc = state.accounts.find(function (a) {
+            return a.id === rule.accountId;
+          });
+          await saveDoc("transactions", txId, {
+            type: rule.type || "expense",
+            amount: Math.abs(Math.round(Number(rule.amount) || 0)),
+            currency: (acc && acc.currency) || rule.currency || "TWD",
+            accountId: rule.accountId || "",
+            toAccountId: "",
+            categoryId: rule.categoryId || "",
+            dateStr: dateStr,
+            note: "[週期自動] " + (rule.title || ""),
+            tags: ["週期收支"]
+          });
+          createdCount += 1;
+        }
+        await saveDoc(
+          "recurringRules",
+          rule.id,
+          Object.assign({}, rule, { lastAppliedMonth: curMonth })
+        );
+      }
+
+      if (createdCount > 0) {
+        showToast("已自動補記 " + createdCount + " 筆本月到期固定收支");
+      }
+    } finally {
+      state.recurringProcessing = false;
+    }
+  }
+
+  function renderBudgetPage(model) {
+    const labelEl = document.getElementById("budget-month-label");
+    if (labelEl) labelEl.textContent = state.budgetMonth.replace("-", " 年 ") + " 月";
+
+    const curMonth = state.budgetMonth;
+    const prevMonth = shiftMonthStr(curMonth, -1);
+    const curCfg = getBudgetConfigForMonth(curMonth);
+    const prevCfg = getBudgetConfigForMonth(prevMonth);
+    const curRep = Engine.computeMonthlyReport(state.transactions, curMonth, model.categoriesMap, state.fxRates);
+    const prevRep = Engine.computeMonthlyReport(state.transactions, prevMonth, model.categoriesMap, state.fxRates);
+    const status = Engine.computeBudgetStatus(curCfg, prevCfg, curRep, prevRep, state.categories);
+
+    // 總預算進度條
+    const totalWrap = document.getElementById("budget-total-progress-wrap");
+    if (totalWrap) {
+      clearNode(totalWrap);
+      if (status.effectiveTotalTwd <= 0) {
+        totalWrap.appendChild(
+          el("p", { className: "muted-note", textContent: "尚未設定本月總預算，請於下方輸入金額並儲存。" })
+        );
+      } else {
+        const fillClass =
+          "progress-fill" +
+          (status.totalLevel === "over" ? " is-over" : status.totalLevel === "warn" ? " is-warn" : "");
+        totalWrap.appendChild(
+          el("div", { className: "toolbar-between" }, [
+            el("strong", {
+              textContent:
+                "已支出 " + formatTwd(status.spentTotalTwd, false) + " ／ 預算 " + formatTwd(status.effectiveTotalTwd, false)
+            }),
+            el("strong", {
+              className: status.remainingTotalTwd < 0 ? "val-neg" : "val-pos",
+              textContent:
+                status.totalPct.toFixed(1) + "%（剩餘 " + formatTwd(status.remainingTotalTwd, false) + "）"
+            })
+          ])
+        );
+        totalWrap.appendChild(
+          el("div", { className: "progress-track" }, [
+            el("div", {
+              className: fillClass,
+              style: "width:" + Math.min(100, status.totalPct).toFixed(1) + "%"
+            })
+          ])
+        );
+        if (status.rolloverBonusTwd > 0) {
+          totalWrap.appendChild(
+            el("p", {
+              className: "muted-note",
+              textContent: "含上月未用完滾入金額：+" + formatTwd(status.rolloverBonusTwd, false)
+            })
+          );
+        }
+      }
+    }
+
+    // 填寫預算表單
+    const form = document.getElementById("form-budget");
+    if (form && (!document.activeElement || !form.contains(document.activeElement))) {
+      document.getElementById("budget-total-input").value = curCfg.total || "";
+      document.getElementById("budget-rollover-chk").checked = Boolean(curCfg.rollover);
+      const catInputs = document.getElementById("budget-category-inputs");
+      clearNode(catInputs);
+      status.categoryRows.forEach(function (row) {
+        catInputs.appendChild(
+          el("div", { className: "form-field" }, [
+            el("label", {
+              for: "budget-cat-" + row.categoryId,
+              className: "form-label",
+              textContent: row.icon + " " + row.name + "預算"
+            }),
+            el("input", {
+              id: "budget-cat-" + row.categoryId,
+              type: "number",
+              min: "0",
+              step: "100",
+              className: "form-input",
+              dataset: { budgetCatId: row.categoryId },
+              value: row.limitTwd > 0 ? row.limitTwd : "",
+              placeholder: "未設定"
+            })
+          ])
+        );
+      });
+    }
+
+    // 分類預算進度條
+    const barsWrap = document.getElementById("budget-category-bars");
+    if (barsWrap) {
+      clearNode(barsWrap);
+      const activeRows = status.categoryRows.filter(function (r) {
+        return r.limitTwd > 0 || r.spentTwd > 0;
+      });
+      if (activeRows.length === 0) {
+        barsWrap.appendChild(el("div", { className: "empty-state", textContent: "尚無本月支出或分類預算。" }));
+      } else {
+        activeRows.forEach(function (r) {
+          const fillCls =
+            "progress-fill" + (r.level === "over" ? " is-over" : r.level === "warn" ? " is-warn" : "");
+          const badgeText =
+            r.level === "over"
+              ? "超支 " + r.pct.toFixed(0) + "%"
+              : r.level === "warn"
+              ? "警示 " + r.pct.toFixed(0) + "%"
+              : r.limitTwd > 0
+              ? r.pct.toFixed(0) + "%"
+              : "未設預算";
+
+          barsWrap.appendChild(
+            el("div", { className: "fx-info-box" }, [
+              el("div", { className: "toolbar-between" }, [
+                el("strong", { textContent: r.icon + " " + r.name }),
+                el("span", {
+                  className: r.level === "over" ? "stale-badge" : "tx-meta",
+                  textContent:
+                    formatTwd(r.spentTwd, false) +
+                    (r.limitTwd > 0 ? " / " + formatTwd(r.limitTwd, false) : "") +
+                    "（" +
+                    badgeText +
+                    "）"
+                })
+              ]),
+              r.limitTwd > 0
+                ? el("div", { className: "progress-track" }, [
+                    el("div", {
+                      className: fillCls,
+                      style: "width:" + Math.min(100, r.pct).toFixed(1) + "%"
+                    })
+                  ])
+                : null
+            ])
+          );
+        });
+      }
+    }
+
+    // 週期性收支清單
+    const recWrap = document.getElementById("recurring-list-container");
+    if (recWrap) {
+      clearNode(recWrap);
+      if (state.recurringRules.length === 0) {
+        recWrap.appendChild(
+          el("div", {
+            className: "empty-state",
+            textContent: "尚未建立固定薪資、房租或訂閱自動記帳項目。"
+          })
+        );
+      } else {
+        state.recurringRules.forEach(function (rule) {
+          const cat = model.categoriesMap[rule.categoryId];
+          const acc = model.accountsMap[rule.accountId];
+          recWrap.appendChild(
+            el("div", { className: "tx-row" }, [
+              el("div", { className: "tx-row-main" }, [
+                el("span", { className: "tx-icon", textContent: cat ? cat.icon : "🔁" }),
+                el("div", { className: "tx-info" }, [
+                  el("div", {
+                    className: "tx-title",
+                    textContent: rule.title + (rule.enabled ? "" : "（已暫停）")
+                  }),
+                  el("div", {
+                    className: "tx-meta",
+                    textContent:
+                      "每月 " +
+                      rule.dayOfMonth +
+                      " 日 · " +
+                      (acc ? acc.name : "未指定帳戶") +
+                      (rule.lastAppliedMonth ? " · 最近入帳：" + rule.lastAppliedMonth : "")
+                  })
+                ])
+              ]),
+              el("div", { className: "tx-row-right" }, [
+                el("strong", {
+                  className: "tx-amount " + (rule.type === "income" ? "val-pos" : "val-neg"),
+                  textContent:
+                    (rule.type === "income" ? "+" : "-") + formatTwd(rule.amount, false)
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  textContent: rule.enabled ? "暫停" : "啟用",
+                  onClick: function () {
+                    saveDoc(
+                      "recurringRules",
+                      rule.id,
+                      Object.assign({}, rule, { enabled: !rule.enabled })
+                    );
+                  }
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-danger btn-sm",
+                  textContent: "刪除",
+                  onClick: function () {
+                    deleteDoc("recurringRules", rule.id);
+                  }
+                })
+              ])
+            ])
+          );
+        });
+      }
+    }
+  }
+
+  /* ==================== 7. 理財目標追蹤 (#/goals) ==================== */
+  function renderGoalsPage(model) {
+    const container = document.getElementById("goals-container");
+    if (!container) return;
+    clearNode(container);
+
+    const evaluated = Engine.computeGoalProgress(state.goals, model.accountBalances, model.todayStr);
+    if (evaluated.length === 0) {
+      container.appendChild(
+        el("div", {
+          className: "card empty-state",
+          textContent: "尚未建立任何理財目標，點擊右上角「＋ 新增理財目標」開始設定！"
+        })
+      );
+      return;
+    }
+
+    const groups = [
+      { key: "short", title: "短期目標（1 年內）" },
+      { key: "mid", title: "中期目標（1–5 年）" },
+      { key: "long", title: "長期目標（5 年以上）" }
+    ];
+
+    groups.forEach(function (grp) {
+      const items = evaluated.filter(function (g) {
+        return g.horizon === grp.key;
+      });
+      if (items.length === 0) return;
+
+      const listNode = el("div", { className: "stack-sm" });
+      items.forEach(function (g) {
+        const rawGoal = state.goals.find(function (x) {
+          return x.id === g.id;
+        });
+        listNode.appendChild(
+          el("div", { className: "fx-info-box" }, [
+            el("div", { className: "toolbar-between" }, [
+              el("strong", { textContent: (g.achieved ? "🎉 " : "🎯 ") + g.name }),
+              el("div", { className: "row-actions" }, [
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm",
+                  textContent: "編輯",
+                  onClick: function () {
+                    openGoalModal(rawGoal);
+                  }
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-danger btn-sm",
+                  textContent: "刪除",
+                  onClick: function () {
+                    deleteDoc("goals", g.id);
+                  }
+                })
+              ])
+            ]),
+            el("div", { className: "toolbar-between", style: "margin-top:6px;" }, [
+              el("span", {
+                className: "tx-meta",
+                textContent:
+                  "目前累積 " +
+                  formatTwd(g.currentTwd, false) +
+                  " ／ 目標 " +
+                  formatTwd(g.targetTwd, false) +
+                  "（" +
+                  g.pct.toFixed(1) +
+                  "%）"
+              }),
+              el("strong", {
+                className: g.achieved ? "val-pos" : "",
+                textContent: g.achieved
+                  ? "已達成目標！"
+                  : "剩餘 " +
+                    g.monthsLeft +
+                    " 個月 · 每月需存 " +
+                    formatTwd(g.monthlyRequiredTwd, false)
+              })
+            ]),
+            el("div", { className: "progress-track" }, [
+              el("div", {
+                className: "progress-fill",
+                style: "width:" + g.pct.toFixed(1) + "%"
+              })
+            ])
+          ])
+        );
+      });
+
+      container.appendChild(
+        el("div", { className: "card" }, [
+          el("h2", { className: "card-title", textContent: grp.title }),
+          listNode
+        ])
+      );
+    });
+  }
+
+  /* ==================== 8. 財務健檢與風險指標 (#/insights) ==================== */
+  function renderInsightsPage(model) {
+    const risk = Engine.computeRiskInsights(
+      model.accountBalances,
+      state.transactions,
+      model.portfolio,
+      state.snapshots,
+      state.fxRates,
+      model.todayStr,
+      state.concentrationThresholdPct
+    );
+
+    const emEl = document.getElementById("insight-emergency-months");
+    const emSub = document.getElementById("insight-emergency-detail");
+    if (emEl && emSub) {
+      if (risk.emergencyMonths !== null) {
+        emEl.textContent = risk.emergencyMonths.toFixed(1) + " 個月";
+        emEl.className = "kpi-num " + (risk.emergencyMonths >= 6 ? "val-pos" : "val-neg");
+        emSub.textContent =
+          "現金活存 " +
+          formatTwd(risk.liquidCashTwd, false) +
+          " ÷ 平均月支出 " +
+          formatTwd(risk.avgMonthlyExpenseTwd, false);
+      } else {
+        emEl.textContent = "--";
+        emSub.textContent = "現金活存 " + formatTwd(risk.liquidCashTwd, false) + "（尚無近 6 月支出紀錄）";
+      }
+    }
+
+    const topEl = document.getElementById("insight-top-concentration");
+    const topSub = document.getElementById("insight-concentration-status");
+    if (topEl && topSub) {
+      if (risk.concentrations.length > 0) {
+        const top = risk.concentrations[0];
+        topEl.textContent = top.symbol + " " + top.sharePct.toFixed(1) + "%";
+        topEl.className = "kpi-num " + (top.exceeds ? "val-neg" : "val-pos");
+        topSub.textContent = top.exceeds
+          ? "⚠️ 已超過集中度警戒門檻 " + risk.concentrationThresholdPct + "%"
+          : "✅ 低於集中度門檻 " + risk.concentrationThresholdPct + "%";
+      } else {
+        topEl.textContent = "--";
+        topSub.textContent = "尚無持股部位";
+      }
+    }
+
+    const mddEl = document.getElementById("insight-mdd");
+    const mddSub = document.getElementById("insight-mdd-sub");
+    if (mddEl && mddSub) {
+      mddEl.textContent = risk.maxDrawdownPct !== null ? "-" + risk.maxDrawdownPct.toFixed(2) + "%" : "--";
+      mddSub.textContent = "依 " + risk.snapshotCount + " 筆歷史淨值快照計算";
+    }
+
+    const volEl = document.getElementById("insight-vol");
+    if (volEl) {
+      volEl.textContent = risk.annualizedVolPct !== null ? risk.annualizedVolPct.toFixed(2) + "%" : "--";
+    }
+
+    // 持股集中度列表
+    const concList = document.getElementById("insight-concentration-list");
+    if (concList) {
+      clearNode(concList);
+      if (risk.concentrations.length === 0) {
+        concList.appendChild(el("div", { className: "empty-state", textContent: "尚無未平倉持股部位。" }));
+      } else {
+        risk.concentrations.forEach(function (c) {
+          concList.appendChild(
+            el("div", { className: "fx-info-box" }, [
+              el("div", { className: "toolbar-between" }, [
+                el("strong", { textContent: c.symbol + " " + c.name }),
+                el("span", {
+                  className: c.exceeds ? "stale-badge" : "tx-meta",
+                  textContent:
+                    formatTwd(c.marketValueTwd, false) +
+                    "（佔比 " +
+                    c.sharePct.toFixed(1) +
+                    "%）"
+                })
+              ]),
+              el("div", { className: "progress-track" }, [
+                el("div", {
+                  className: "progress-fill" + (c.exceeds ? " is-over" : ""),
+                  style: "width:" + Math.min(100, c.sharePct).toFixed(1) + "%"
+                })
+              ])
+            ])
+          );
+        });
+      }
+    }
+
+    renderInvestmentSimulationPreview(model);
+  }
+
+  function renderInvestmentSimulationPreview(passedModel) {
+    const model = passedModel || getDerivedModel();
+    const previewWrap = document.getElementById("sim-allocation-preview");
+    if (!previewWrap) return;
+    clearNode(previewWrap);
+
+    const addAmt = Math.max(0, Math.round(Number((document.getElementById("sim-invest-amount") || {}).value) || 0));
+    const addClass = (document.getElementById("sim-invest-class") || {}).value || "equity";
+    const totalAfter = model.allocation.grossAssetsTwd + addAmt;
+
+    model.allocation.rebalanceRows.forEach(function (r) {
+      const nextAmt = r.key === addClass ? r.amountTwd + addAmt : r.amountTwd;
+      const nextPct = totalAfter > 0 ? (nextAmt / totalAfter) * 100 : 0;
+      const diffPct = nextPct - r.actualPct;
+      previewWrap.appendChild(
+        el("div", { className: "toolbar-between fx-info-box" }, [
+          el("strong", { textContent: r.label }),
+          el("span", {
+            textContent:
+              r.actualPct.toFixed(1) +
+              "% → " +
+              nextPct.toFixed(1) +
+              "%（" +
+              formatPct(diffPct, true) +
+              "｜目標 " +
+              r.targetPct +
+              "%）"
+          })
+        ])
+      );
+    });
+  }
+
+  /* ==================== 9. 未來財務複利試算 (#/projection) ==================== */
+  function renderProjectionPage(model) {
+    const startInput = document.getElementById("proj-start-nw");
+    const saveInput = document.getElementById("proj-monthly-save");
+    if (!startInput || !saveInput) return;
+
+    if (!startInput.value) {
+      startInput.value = model.allocation.netWorthTwd;
+    }
+    if (!saveInput.value) {
+      // 計算近 12 個月平均月結餘作為預設值
+      const curMonth = model.todayStr.slice(0, 7);
+      let sumNet = 0;
+      let activeM = 0;
+      for (let i = 0; i < 12; i++) {
+        const mStr = shiftMonthStr(curMonth, -i);
+        const rep = Engine.computeMonthlyReport(state.transactions, mStr, model.categoriesMap, state.fxRates);
+        if (rep.recordCount > 0) {
+          sumNet += rep.netTwd;
+          activeM += 1;
+        }
+      }
+      saveInput.value = activeM > 0 ? Math.max(0, Math.round(sumNet / activeM)) : 10000;
+    }
+
+    const startNw = Number(startInput.value) || 0;
+    const monthlySave = Number(saveInput.value) || 0;
+    const baseRate = Number(document.getElementById("proj-rate").value) || 5;
+    const inflation = Number(document.getElementById("proj-inflation").value) || 2;
+    const years = Number(document.getElementById("proj-years").value) || 15;
+
+    document.getElementById("proj-years-label").textContent = years;
+    document.getElementById("proj-label-cons").textContent = "保守情境（" + (baseRate - 2).toFixed(1) + "%）";
+    document.getElementById("proj-label-neut").textContent = "中性情境（" + baseRate.toFixed(1) + "%）";
+    document.getElementById("proj-label-opt").textContent = "樂觀情境（" + (baseRate + 2).toFixed(1) + "%）";
+
+    const proj = Engine.computeFutureProjection(startNw, monthlySave, baseRate, inflation, years);
+    document.getElementById("proj-val-cons").textContent = formatTwd(proj.endConservativeTwd, false);
+    document.getElementById("proj-val-neut").textContent = formatTwd(proj.endNeutralTwd, false);
+    document.getElementById("proj-val-opt").textContent = formatTwd(proj.endOptimisticTwd, false);
+
+    if (state.route === "/projection") {
+      renderProjectionChart(proj);
+    }
+  }
+
+  function renderProjectionChart(proj) {
+    const chart = getOrCreateChart("chart-projection");
+    if (!chart) return;
+    const textColor = getChartTextColor();
+
+    chart.setOption({
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: function (v) {
+          return formatTwd(v, false);
+        }
+      },
+      legend: {
+        top: 0,
+        textStyle: { color: textColor }
+      },
+      grid: { left: 16, right: 20, top: 38, bottom: 24, containLabel: true },
+      xAxis: {
+        type: "category",
+        data: proj.yearLabels,
+        axisLabel: { color: textColor }
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: {
+          color: textColor,
+          formatter: function (v) {
+            if (Math.abs(v) >= 10000) return (v / 10000).toFixed(0) + "萬";
+            return v;
+          }
+        },
+        splitLine: { lineStyle: { opacity: 0.16 } }
+      },
+      series: [
+        {
+          name: "保守情境",
+          type: "line",
+          smooth: true,
+          data: proj.conservative,
+          lineStyle: { width: 2, type: "dashed", color: "#64748b" },
+          itemStyle: { color: "#64748b" }
+        },
+        {
+          name: "中性情境",
+          type: "line",
+          smooth: true,
+          data: proj.neutral,
+          lineStyle: { width: 3, color: "#0f766e" },
+          itemStyle: { color: "#0f766e" }
+        },
+        {
+          name: "樂觀情境",
+          type: "line",
+          smooth: true,
+          data: proj.optimistic,
+          lineStyle: { width: 2.5, color: "#2563eb" },
+          itemStyle: { color: "#2563eb" }
+        }
+      ]
+    });
+  }
+
+  /* ==================== 10. 設定與分類管理渲染 (#/settings) ==================== */
   function renderSettingsPage() {
     const fxEl = document.getElementById("settings-fx-summary");
     if (fxEl) {
@@ -2491,6 +3220,74 @@
       amtEl.focus();
       amtEl.select();
     }, 40);
+  }
+
+  function openRecurringModal() {
+    document.getElementById("rec-form-error").hidden = true;
+    document.getElementById("rec-edit-id").value = "";
+    document.getElementById("rec-title").value = "";
+    document.getElementById("rec-amount").value = "";
+    document.getElementById("rec-day").value = 5;
+    populateRecurringSelects("expense");
+    openModal("modal-recurring");
+  }
+
+  function populateRecurringSelects(kind) {
+    const catSel = document.getElementById("rec-category");
+    if (catSel) {
+      clearNode(catSel);
+      state.categories
+        .filter(function (c) {
+          return c.kind === kind && !c.archived;
+        })
+        .forEach(function (c) {
+          catSel.appendChild(el("option", { value: c.id, textContent: (c.icon || "🏷️") + " " + c.name }));
+        });
+    }
+    const accSel = document.getElementById("rec-account");
+    if (accSel) {
+      clearNode(accSel);
+      state.accounts
+        .filter(function (a) {
+          return !a.archived;
+        })
+        .forEach(function (a) {
+          accSel.appendChild(el("option", { value: a.id, textContent: a.name }));
+        });
+    }
+  }
+
+  function openGoalModal(editGoal) {
+    document.getElementById("goal-form-error").hidden = true;
+    document.getElementById("modal-goal-title").textContent = editGoal ? "編輯理財目標" : "新增理財目標";
+    document.getElementById("goal-edit-id").value = editGoal ? editGoal.id : "";
+    document.getElementById("goal-name").value = editGoal ? editGoal.name : "";
+    document.getElementById("goal-target").value = editGoal ? editGoal.targetAmount : "";
+    document.getElementById("goal-deadline").value = editGoal
+      ? editGoal.deadline
+      : shiftMonthStr(getTaipeiTodayStr().slice(0, 7), 12) + "-01";
+    document.getElementById("goal-horizon").value = editGoal ? editGoal.horizon || "mid" : "mid";
+
+    const selectedIds = editGoal && Array.isArray(editGoal.accountIds) ? editGoal.accountIds : [];
+    const boxWrap = document.getElementById("goal-account-checkboxes");
+    clearNode(boxWrap);
+    state.accounts
+      .filter(function (a) {
+        return !a.archived && !Engine.isLiabilityAccountType(a.type);
+      })
+      .forEach(function (a) {
+        boxWrap.appendChild(
+          el("label", { className: "checkbox-inline" }, [
+            el("input", {
+              type: "checkbox",
+              value: a.id,
+              checked: selectedIds.indexOf(a.id) !== -1
+            }),
+            el("span", { textContent: a.name + "（" + (a.currency || "TWD") + "）" })
+          ])
+        );
+      });
+    openModal("modal-goal");
   }
 
   /* ==================== 帳戶、手動資產與投資交易彈窗 ==================== */
@@ -3057,6 +3854,34 @@
       await saveDoc("trades", demoTrades[i].id, demoTrades[i]);
     }
 
+    await saveDoc("budgets", curMonth, {
+      total: 25000,
+      rollover: false,
+      byCategory: {
+        cat_exp_housing: 15000,
+        cat_exp_food: 6000,
+        cat_exp_transport: 2000
+      }
+    });
+    await saveDoc("recurringRules", "rec_demo_salary", {
+      title: "每月固定薪資（測試）",
+      type: "income",
+      amount: 58000,
+      currency: "TWD",
+      accountId: "acc_demo_salary",
+      categoryId: "cat_inc_salary",
+      dayOfMonth: 5,
+      enabled: true,
+      lastAppliedMonth: curMonth
+    });
+    await saveDoc("goals", "goal_demo_emergency", {
+      name: "緊急預備金 30 萬（測試）",
+      targetAmount: 300000,
+      deadline: shiftMonthStr(curMonth, 10) + "-01",
+      horizon: "short",
+      accountIds: ["acc_demo_salary"]
+    });
+
     showToast("已載入測試用假資料！");
   }
 
@@ -3078,6 +3903,9 @@
         "accounts",
         "categories",
         "assets",
+        "budgets",
+        "recurringRules",
+        "goals",
         "allocationTargets",
         "snapshots"
       ];
@@ -3166,9 +3994,15 @@
 
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
-        ["modal-quick-tx", "modal-account", "modal-asset", "modal-trade", "modal-formula-trace"].forEach(
-          closeModal
-        );
+        [
+          "modal-quick-tx",
+          "modal-account",
+          "modal-asset",
+          "modal-trade",
+          "modal-formula-trace",
+          "modal-recurring",
+          "modal-goal"
+        ].forEach(closeModal);
       }
     });
 
@@ -3607,6 +4441,124 @@
     document.getElementById("btn-export-trades-csv").addEventListener("click", exportTradesCsv);
     document.getElementById("btn-seed-demo-data").addEventListener("click", seedDemoFakeData);
     document.getElementById("btn-delete-all-data").addEventListener("click", deleteAccountAndAllData);
+
+    // 預算、週期收支、目標、風險健檢與未來試算事件綁定
+    document.getElementById("btn-budget-prev-month").addEventListener("click", function () {
+      state.budgetMonth = shiftMonthStr(state.budgetMonth, -1);
+      renderAll();
+    });
+    document.getElementById("btn-budget-next-month").addEventListener("click", function () {
+      state.budgetMonth = shiftMonthStr(state.budgetMonth, 1);
+      renderAll();
+    });
+    document.getElementById("form-budget").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const total = Math.max(0, Math.round(Number(document.getElementById("budget-total-input").value) || 0));
+      const rollover = document.getElementById("budget-rollover-chk").checked;
+      const byCategory = {};
+      document.querySelectorAll("[data-budget-cat-id]").forEach(function (inp) {
+        const val = Math.max(0, Math.round(Number(inp.value) || 0));
+        if (val > 0) byCategory[inp.dataset.budgetCatId] = val;
+      });
+      saveDoc("budgets", state.budgetMonth, {
+        total: total,
+        rollover: rollover,
+        byCategory: byCategory
+      }).then(function () {
+        showToast("已儲存 " + state.budgetMonth + " 預算設定");
+      });
+    });
+
+    document.getElementById("btn-open-add-recurring").addEventListener("click", openRecurringModal);
+    document.getElementById("rec-type").addEventListener("change", function (e) {
+      populateRecurringSelects(e.target.value);
+    });
+    document.getElementById("form-recurring").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const err = document.getElementById("rec-form-error");
+      err.hidden = true;
+      const title = document.getElementById("rec-title").value.trim();
+      const type = document.getElementById("rec-type").value;
+      const amount = Math.round(Number(document.getElementById("rec-amount").value) || 0);
+      const dayOfMonth = Math.min(28, Math.max(1, Math.round(Number(document.getElementById("rec-day").value) || 1)));
+      const categoryId = document.getElementById("rec-category").value;
+      const accountId = document.getElementById("rec-account").value;
+
+      if (!title || amount <= 0) {
+        err.textContent = "請填寫項目名稱與大於 0 的金額";
+        err.hidden = false;
+        return;
+      }
+
+      closeModal("modal-recurring");
+      saveDoc("recurringRules", null, {
+        title: title,
+        type: type,
+        amount: amount,
+        currency: "TWD",
+        dayOfMonth: dayOfMonth,
+        categoryId: categoryId,
+        accountId: accountId,
+        enabled: true,
+        lastAppliedMonth: ""
+      }).then(function () {
+        processDueRecurringRules();
+        showToast("已新增固定週期收支：" + title);
+      });
+    });
+
+    document.getElementById("btn-open-add-goal").addEventListener("click", function () {
+      openGoalModal(null);
+    });
+    document.getElementById("form-goal").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const err = document.getElementById("goal-form-error");
+      err.hidden = true;
+      const editId = document.getElementById("goal-edit-id").value || null;
+      const name = document.getElementById("goal-name").value.trim();
+      const targetAmount = Math.round(Number(document.getElementById("goal-target").value) || 0);
+      const deadline = document.getElementById("goal-deadline").value;
+      const horizon = document.getElementById("goal-horizon").value;
+      const accountIds = [];
+      document.querySelectorAll("#goal-account-checkboxes input:checked").forEach(function (chk) {
+        accountIds.push(chk.value);
+      });
+
+      if (!name || targetAmount <= 0 || !deadline) {
+        err.textContent = "請填寫目標名稱、目標金額與達成日期";
+        err.hidden = false;
+        return;
+      }
+
+      closeModal("modal-goal");
+      saveDoc("goals", editId, {
+        name: name,
+        targetAmount: targetAmount,
+        deadline: deadline,
+        horizon: horizon,
+        accountIds: accountIds
+      }).then(function () {
+        showToast("已儲存理財目標：" + name);
+      });
+    });
+
+    document.getElementById("insight-conc-threshold").addEventListener("input", function (e) {
+      state.concentrationThresholdPct = Math.max(5, Math.min(100, Number(e.target.value) || 20));
+      renderInsightsPage(getDerivedModel());
+    });
+    ["sim-invest-amount", "sim-invest-class"].forEach(function (id) {
+      document.getElementById(id).addEventListener("input", function () {
+        renderInvestmentSimulationPreview();
+      });
+    });
+
+    ["proj-start-nw", "proj-monthly-save", "proj-rate", "proj-inflation", "proj-years"].forEach(
+      function (id) {
+        document.getElementById(id).addEventListener("input", function () {
+          renderProjectionPage(getDerivedModel());
+        });
+      }
+    );
   }
 
   /* ==================== PWA Service Worker 註冊 ==================== */

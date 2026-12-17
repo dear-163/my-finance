@@ -783,6 +783,276 @@
     };
   }
 
+  /**
+   * 計算當月預算與分類使用率（F9：支援上月剩餘滾入、80% 警告與 100% 超支提醒）
+   */
+  function computeBudgetStatus(budgetConfig, prevBudgetConfig, currentMonthRep, prevMonthRep, categories) {
+    const cfg = budgetConfig || { total: 0, byCategory: {}, rollover: false };
+    const baseTotal = Math.max(0, Math.round(Number(cfg.total) || 0));
+    let rolloverBonus = 0;
+
+    if (cfg.rollover && prevBudgetConfig && Number(prevBudgetConfig.total) > 0 && prevMonthRep) {
+      const prevRemain = Math.round(Number(prevBudgetConfig.total)) - (prevMonthRep.expenseTwd || 0);
+      if (prevRemain > 0) rolloverBonus = prevRemain;
+    }
+
+    const effectiveTotal = baseTotal + rolloverBonus;
+    const spentTotal = currentMonthRep ? currentMonthRep.expenseTwd : 0;
+    const totalPct = effectiveTotal > 0 ? (spentTotal / effectiveTotal) * 100 : 0;
+
+    const spentByCat = {};
+    ((currentMonthRep && currentMonthRep.expenseBreakdown) || []).forEach(function (item) {
+      spentByCat[item.categoryId] = item.amountTwd;
+    });
+
+    const byCatMap = cfg.byCategory || {};
+    const categoryRows = (categories || [])
+      .filter(function (c) {
+        return c.kind === "expense" && !c.archived;
+      })
+      .map(function (c) {
+        const limit = Math.max(0, Math.round(Number(byCatMap[c.id]) || 0));
+        const spent = spentByCat[c.id] || 0;
+        const pct = limit > 0 ? (spent / limit) * 100 : 0;
+        return {
+          categoryId: c.id,
+          name: c.name,
+          icon: c.icon || "🏷️",
+          limitTwd: limit,
+          spentTwd: spent,
+          remainingTwd: limit - spent,
+          pct: pct,
+          level: limit > 0 ? (pct >= 100 ? "over" : pct >= 80 ? "warn" : "ok") : "unset"
+        };
+      });
+
+    return {
+      baseTotalTwd: baseTotal,
+      rolloverBonusTwd: rolloverBonus,
+      effectiveTotalTwd: effectiveTotal,
+      spentTotalTwd: spentTotal,
+      remainingTotalTwd: effectiveTotal - spentTotal,
+      totalPct: totalPct,
+      totalLevel: effectiveTotal > 0 ? (totalPct >= 100 ? "over" : totalPct >= 80 ? "warn" : "ok") : "unset",
+      categoryRows: categoryRows,
+      alertCategories: categoryRows.filter(function (r) {
+        return r.level === "warn" || r.level === "over";
+      })
+    };
+  }
+
+  /**
+   * 計算理財目標進度與每月需存金額（F8）
+   */
+  function computeGoalProgress(goals, accountBalances, todayStr) {
+    const balanceMap = {};
+    (accountBalances || []).forEach(function (ab) {
+      balanceMap[ab.id] = Math.max(0, ab.signedTwd || 0);
+    });
+
+    const todayDate = new Date((todayStr || new Date().toISOString().slice(0, 10)) + "T00:00:00Z");
+
+    return (goals || []).map(function (g) {
+      const accIds = Array.isArray(g.accountIds) ? g.accountIds : [];
+      const currentTwd = accIds.reduce(function (sum, id) {
+        return sum + (balanceMap[id] || 0);
+      }, 0);
+      const targetTwd = Math.max(1, Math.round(Number(g.targetAmount) || 0));
+      const pct = Math.min(100, (currentTwd / targetTwd) * 100);
+      const shortfallTwd = Math.max(0, targetTwd - currentTwd);
+
+      let monthsLeft = 1;
+      if (g.deadline) {
+        const dl = new Date(g.deadline.slice(0, 10) + "T00:00:00Z");
+        if (Number.isFinite(dl.getTime())) {
+          const diffDays = Math.max(1, (dl.getTime() - todayDate.getTime()) / 86400000);
+          monthsLeft = Math.max(1, Math.ceil(diffDays / 30.4375));
+        }
+      }
+      const monthlyRequiredTwd = shortfallTwd > 0 ? Math.ceil(shortfallTwd / monthsLeft) : 0;
+
+      return {
+        id: g.id,
+        name: g.name,
+        horizon: g.horizon || "mid",
+        deadline: g.deadline || "",
+        accountIds: accIds,
+        targetTwd: targetTwd,
+        currentTwd: currentTwd,
+        shortfallTwd: shortfallTwd,
+        pct: pct,
+        monthsLeft: monthsLeft,
+        monthlyRequiredTwd: monthlyRequiredTwd,
+        achieved: currentTwd >= targetTwd
+      };
+    });
+  }
+
+  /**
+   * 計算財務健檢與風險指標（F6 / F7：緊急預備金月數、持股集中度、最大回撤與波動度）
+   */
+  function computeRiskInsights(accountBalances, transactions, portfolio, snapshots, fxRatesMap, todayStr, concentrationThresholdPct) {
+    const threshold = Number(concentrationThresholdPct) > 0 ? Number(concentrationThresholdPct) : 20;
+
+    // 1. 緊急預備金月數 = 現金與活存總額 / 近 6 個月平均月支出
+    let liquidCashTwd = 0;
+    (accountBalances || []).forEach(function (ab) {
+      const acc = ab.account;
+      if (acc.archived || acc.includeInNetWorth === false) return;
+      if (acc.type === "cash" || acc.type === "checking") {
+        liquidCashTwd += Math.max(0, ab.assetTwd || 0);
+      }
+    });
+
+    const curMonth = (todayStr || new Date().toISOString().slice(0, 10)).slice(0, 7);
+    const curY = Number(curMonth.slice(0, 4));
+    const curM = Number(curMonth.slice(5, 7));
+    const recent6Months = new Set();
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(Date.UTC(curY, curM - 1 - i, 1));
+      recent6Months.add(d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0"));
+    }
+
+    const monthlyExpenses = {};
+    (transactions || []).forEach(function (tx) {
+      if (tx.type !== "expense") return;
+      const ym = (tx.dateStr || "").slice(0, 7);
+      if (!recent6Months.has(ym)) return;
+      const amtTwd = minorToTwd(Math.abs(Math.round(Number(tx.amount) || 0)), tx.currency || "TWD", fxRatesMap);
+      monthlyExpenses[ym] = (monthlyExpenses[ym] || 0) + amtTwd;
+    });
+
+    const activeMonthsCount = Object.keys(monthlyExpenses).length;
+    const total6mExp = Object.keys(monthlyExpenses).reduce(function (s, k) {
+      return s + monthlyExpenses[k];
+    }, 0);
+    const avgMonthlyExpenseTwd = activeMonthsCount > 0 ? Math.round(total6mExp / activeMonthsCount) : 0;
+    const emergencyMonths = avgMonthlyExpenseTwd > 0 ? liquidCashTwd / avgMonthlyExpenseTwd : null;
+
+    // 2. 單一標的集中度
+    const totalMv = (portfolio && portfolio.totalMarketValueTwd) || 0;
+    const concentrations = ((portfolio && portfolio.openHoldings) || [])
+      .map(function (h) {
+        const sharePct = totalMv > 0 ? (h.marketValueTwd / totalMv) * 100 : 0;
+        return {
+          symbol: h.symbol,
+          name: h.name,
+          marketValueTwd: h.marketValueTwd,
+          sharePct: sharePct,
+          exceeds: sharePct > threshold
+        };
+      })
+      .sort(function (a, b) {
+        return b.sharePct - a.sharePct;
+      });
+
+    // 3. 最大回撤 (Max Drawdown) 與波動度（依淨值快照）
+    const orderedSnaps = (snapshots || [])
+      .slice()
+      .sort(function (a, b) {
+        return String(a.id).localeCompare(String(b.id));
+      })
+      .filter(function (s) {
+        return Number(s.netWorth) > 0;
+      });
+
+    let maxDrawdownPct = null;
+    let annualizedVolPct = null;
+
+    if (orderedSnaps.length >= 2) {
+      let peak = Number(orderedSnaps[0].netWorth);
+      let mdd = 0;
+      const returns = [];
+      for (let i = 1; i < orderedSnaps.length; i++) {
+        const val = Number(orderedSnaps[i].netWorth);
+        const prev = Number(orderedSnaps[i - 1].netWorth);
+        if (val > peak) peak = val;
+        if (peak > 0) {
+          const dd = ((peak - val) / peak) * 100;
+          if (dd > mdd) mdd = dd;
+        }
+        if (prev > 0) {
+          returns.push((val - prev) / prev);
+        }
+      }
+      maxDrawdownPct = mdd;
+      if (returns.length >= 2) {
+        const mean = returns.reduce(function (s, r) { return s + r; }, 0) / returns.length;
+        const variance =
+          returns.reduce(function (s, r) { return s + Math.pow(r - mean, 2); }, 0) / (returns.length - 1);
+        annualizedVolPct = Math.sqrt(variance) * Math.sqrt(252) * 100;
+      }
+    }
+
+    return {
+      liquidCashTwd: liquidCashTwd,
+      avgMonthlyExpenseTwd: avgMonthlyExpenseTwd,
+      activeExpenseMonths: activeMonthsCount,
+      emergencyMonths: emergencyMonths,
+      concentrationThresholdPct: threshold,
+      concentrations: concentrations,
+      concentratedAlerts: concentrations.filter(function (c) {
+        return c.exceeds;
+      }),
+      maxDrawdownPct: maxDrawdownPct,
+      annualizedVolPct: annualizedVolPct,
+      snapshotCount: orderedSnaps.length
+    };
+  }
+
+  /**
+   * 未來 1–30 年財務複利三情境試算（F10）
+   */
+  function computeFutureProjection(currentNetWorthTwd, monthlySavingsTwd, baseAnnualRatePct, inflationPct, years) {
+    const horizonYears = Math.min(30, Math.max(1, Math.round(Number(years) || 10)));
+    const baseRate = Number(baseAnnualRatePct);
+    const infl = (Number(inflationPct) || 0) / 100;
+    const nw0 = Math.round(Number(currentNetWorthTwd) || 0);
+    const monthly = Math.round(Number(monthlySavingsTwd) || 0);
+
+    // 保守、中性、樂觀三種年化報酬率（預設基準即為保守/中性可調，保守 = base - 2%、中性 = base、樂觀 = base + 2%）
+    const rates = {
+      conservative: (baseRate - 2) / 100,
+      neutral: baseRate / 100,
+      optimistic: (baseRate + 2) / 100
+    };
+
+    function simulatePath(annualR) {
+      const series = [nw0];
+      let bal = nw0;
+      const monthlyR = Math.pow(1 + annualR, 1 / 12) - 1;
+      for (let y = 1; y <= horizonYears; y++) {
+        for (let m = 0; m < 12; m++) {
+          bal = bal * (1 + monthlyR) + monthly;
+        }
+        // 折合實質購買力（扣除通膨）
+        const realBal = Math.round(bal / Math.pow(1 + infl, y));
+        series.push(realBal);
+      }
+      return series;
+    }
+
+    const yearLabels = [];
+    for (let y = 0; y <= horizonYears; y++) {
+      yearLabels.push("第 " + y + " 年");
+    }
+
+    const conservative = simulatePath(rates.conservative);
+    const neutral = simulatePath(rates.neutral);
+    const optimistic = simulatePath(rates.optimistic);
+
+    return {
+      years: horizonYears,
+      yearLabels: yearLabels,
+      conservative: conservative,
+      neutral: neutral,
+      optimistic: optimistic,
+      endConservativeTwd: conservative[conservative.length - 1],
+      endNeutralTwd: neutral[neutral.length - 1],
+      endOptimisticTwd: optimistic[optimistic.length - 1]
+    };
+  }
+
   return {
     CURRENCY_SCALE: CURRENCY_SCALE,
     DEFAULT_FX_RATES: DEFAULT_FX_RATES,
@@ -796,6 +1066,10 @@
     computeMonthlyReport: computeMonthlyReport,
     computeXirr: computeXirr,
     computePortfolio: computePortfolio,
-    computeAssetAllocation: computeAssetAllocation
+    computeAssetAllocation: computeAssetAllocation,
+    computeBudgetStatus: computeBudgetStatus,
+    computeGoalProgress: computeGoalProgress,
+    computeRiskInsights: computeRiskInsights,
+    computeFutureProjection: computeFutureProjection
   };
 });

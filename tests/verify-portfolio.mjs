@@ -249,6 +249,34 @@ let passed = 0;
   // 週三檢查週二收盤價 => 相隔 1 個交易日 => isStale = false
   const freshCheck = Engine.evaluateQuoteFreshness("2026-12-15", "2026-12-16");
   assert.equal(freshCheck.isStale, false);
+
+  // P1/P2 新功能驗算：預算滾入與 80%/100% 警示
+  const bStatus = Engine.computeBudgetStatus(
+    { total: 20000, rollover: true, byCategory: { c_food: 5000 } },
+    { total: 20000 },
+    { expenseTwd: 22000, expenseBreakdown: [{ categoryId: "c_food", amountTwd: 4500 }] },
+    { expenseTwd: 15000 },
+    [{ id: "c_food", name: "飲食", kind: "expense", icon: "🍱" }]
+  );
+  assert.equal(bStatus.rolloverBonusTwd, 5000);
+  assert.equal(bStatus.effectiveTotalTwd, 25000);
+  assert.equal(bStatus.totalLevel, "warn"); // 22000 / 25000 = 88% >= 80%
+  assert.equal(bStatus.categoryRows[0].level, "warn"); // 4500 / 5000 = 90%
+
+  // 理財目標進度
+  const gProg = Engine.computeGoalProgress(
+    [{ id: "g1", name: "緊急預備金", targetAmount: 100000, deadline: "2027-06-17", horizon: "short", accountIds: ["acc_0"] }],
+    balances,
+    "2026-12-17"
+  );
+  assert.equal(gProg[0].currentTwd, 53800);
+  assert.equal(gProg[0].shortfallTwd, 46200);
+  assert.equal(gProg[0].monthsLeft, 6);
+  assert.equal(gProg[0].monthlyRequiredTwd, 7700);
+
+  // 未來複利試算（10 年 0% 通膨、0% 報酬驗證線性累加）
+  const projZero = Engine.computeFutureProjection(100000, 10000, 0, 0, 1);
+  assert.equal(projZero.endNeutralTwd, 220000);
 }
 
 console.log(`✅ 全部 ${passed}/10 組投資績效與 XIRR 人工驗算案例（誤差 < 0.01 個百分點）及 F1–F5 驗收條件測試通過！`);

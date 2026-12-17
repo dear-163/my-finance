@@ -277,6 +277,25 @@ let passed = 0;
   // 未來複利試算（10 年 0% 通膨、0% 報酬驗證線性累加）
   const projZero = Engine.computeFutureProjection(100000, 10000, 0, 0, 1);
   assert.equal(projZero.endNeutralTwd, 220000);
+
+  // Bond & Crypto 資產配置與目標合計 100% 檢核
+  const bcPortfolio = Engine.computePortfolio(
+    [
+      { id: "bc1", symbol: "00679B", side: "buy", quantity: 1000, price: 30, fee: 0, tax: 0, date: "2026-01-01" },
+      { id: "bc2", symbol: "BTC", side: "buy", quantity: 0.01, price: 3000000, fee: 0, tax: 0, date: "2026-01-01" }
+    ],
+    {
+      "00679B": { close: 30, priceDate: "2026-12-16", source: "TWSE" },
+      "BTC": { close: 3000000, priceDate: "2026-12-16", source: "Crypto" }
+    },
+    "2026-12-16"
+  );
+  const bcAlloc = Engine.computeAssetAllocation([], [], bcPortfolio, {
+    targets: { equity: 50, bond: 15, crypto: 5, cash: 15, fx: 5, other: 10 },
+    driftThreshold: 5
+  });
+  assert.equal(bcAlloc.rebalanceRows.find((r) => r.key === "bond").amountTwd, 30000);
+  assert.equal(bcAlloc.rebalanceRows.find((r) => r.key === "crypto").amountTwd, 30000);
 }
 
 console.log(`✅ 全部 ${passed}/10 組投資績效與 XIRR 人工驗算案例（誤差 < 0.01 個百分點）及 F1–F5 驗收條件測試通過！`);

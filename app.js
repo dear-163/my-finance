@@ -34,6 +34,7 @@
     deposit: "銀行定存",
     fx: "外幣存款",
     brokerage: "證券交割戶",
+    crypto_wallet: "加密貨幣錢包／交易所",
     other_asset: "其他資產帳戶",
     credit_card: "信用卡",
     loan: "信用貸款",
@@ -42,6 +43,8 @@
   });
 
   const MANUAL_ASSET_LABELS = Object.freeze({
+    bond: "債券／債券部位",
+    crypto: "加密貨幣現貨／冷錢包",
     insurance: "儲蓄型保險",
     property: "不動產",
     fund: "未上市櫃基金／其他投資",
@@ -61,12 +64,17 @@
     "00878": "國泰永續高股息",
     "00713": "元大台灣高息低波",
     "00679B": "元大美債20年",
+    "00687B": "國泰20年美債",
+    "00937B": "群益ESG投等債20+",
     "2330": "台積電",
     "2317": "鴻海",
     "2454": "聯發科",
     "2881": "富邦金",
     "2882": "國泰金",
-    "2412": "中華電"
+    "2412": "中華電",
+    "BTC": "比特幣 Bitcoin",
+    "ETH": "以太幣 Ethereum",
+    "SOL": "Solana"
   });
 
   const state = {
@@ -101,7 +109,7 @@
     recurringRules: [],
     goals: [],
     allocationTargets: {
-      targets: { equity: 60, cash: 20, fx: 10, other: 10 },
+      targets: { equity: 50, bond: 15, crypto: 5, cash: 15, fx: 5, other: 10 },
       driftThreshold: 5
     },
     snapshots: [],
@@ -1569,7 +1577,7 @@
     const groups = [
       { key: "cash_bank", title: "現金與台幣存款帳戶", types: ["cash", "checking", "deposit"] },
       { key: "fx_group", title: "外幣存款帳戶", types: ["fx"] },
-      { key: "invest_group", title: "證券交割與其他資產帳戶", types: ["brokerage", "other_asset"] },
+      { key: "invest_group", title: "證券交割與加密貨幣帳戶", types: ["brokerage", "crypto_wallet", "other_asset"] },
       {
         key: "liab_group",
         title: "信用卡與貸款負債帳戶",
@@ -1736,18 +1744,22 @@
   function renderAllocationPage(model) {
     const alloc = model.allocation;
     const t = (state.allocationTargets && state.allocationTargets.targets) || {
-      equity: 60,
-      cash: 20,
-      fx: 10,
+      equity: 50,
+      bond: 15,
+      crypto: 5,
+      cash: 15,
+      fx: 5,
       other: 10
     };
 
     const form = document.getElementById("form-allocation-targets");
     if (form && document.activeElement && !form.contains(document.activeElement)) {
-      document.getElementById("target-equity").value = t.equity;
-      document.getElementById("target-cash").value = t.cash;
-      document.getElementById("target-fx").value = t.fx;
-      document.getElementById("target-other").value = t.other;
+      document.getElementById("target-equity").value = t.equity || 0;
+      document.getElementById("target-bond").value = t.bond || 0;
+      document.getElementById("target-crypto").value = t.crypto || 0;
+      document.getElementById("target-cash").value = t.cash || 0;
+      document.getElementById("target-fx").value = t.fx || 0;
+      document.getElementById("target-other").value = t.other || 0;
       document.getElementById("target-drift-threshold").value =
         state.allocationTargets.driftThreshold || 5;
       updateAllocationTargetLiveSum();
@@ -1804,10 +1816,12 @@
 
   function updateAllocationTargetLiveSum() {
     const eq = Number((document.getElementById("target-equity") || {}).value) || 0;
+    const bo = Number((document.getElementById("target-bond") || {}).value) || 0;
+    const cr = Number((document.getElementById("target-crypto") || {}).value) || 0;
     const ca = Number((document.getElementById("target-cash") || {}).value) || 0;
     const fx = Number((document.getElementById("target-fx") || {}).value) || 0;
     const ot = Number((document.getElementById("target-other") || {}).value) || 0;
-    const sum = eq + ca + fx + ot;
+    const sum = eq + bo + cr + ca + fx + ot;
     const pill = document.getElementById("alloc-sum-pill");
     if (pill) {
       pill.textContent = "合計 " + sum + "%";
@@ -1933,7 +1947,14 @@
                 el("strong", { textContent: h.symbol + " " + h.name }),
                 el("div", {
                   className: "tx-meta",
-                  textContent: h.assetClass === "etf" ? "ETF" : "台股個股"
+                  textContent:
+                    h.assetClass === "bond"
+                      ? "債券／債券 ETF"
+                      : h.assetClass === "crypto"
+                      ? "加密貨幣"
+                      : h.assetClass === "etf"
+                      ? "ETF"
+                      : "台股個股"
                 })
               ]),
               el("td", {
@@ -2945,7 +2966,7 @@
         bottom: 0,
         textStyle: { color: getChartTextColor() }
       },
-      color: ["#0f766e", "#2563eb", "#d97706", "#7c3aed"],
+      color: ["#0f766e", "#0284c7", "#f59e0b", "#2563eb", "#7c3aed", "#64748b"],
       series: [
         {
           type: "pie",
@@ -3365,6 +3386,9 @@
     setTradeSide(editTrade ? editTrade.side : "buy");
     document.getElementById("trade-symbol").value = editTrade ? editTrade.symbol : "";
     document.getElementById("trade-name").value = editTrade ? editTrade.name || "" : "";
+    document.getElementById("trade-asset-class").value = editTrade
+      ? editTrade.assetClass || "auto"
+      : "auto";
     document.getElementById("trade-quantity").value = editTrade ? editTrade.quantity : "";
     document.getElementById("trade-price").value = editTrade ? editTrade.price || "" : "";
     document.getElementById("trade-date").value = editTrade
@@ -4239,7 +4263,7 @@
       });
     });
 
-    ["target-equity", "target-cash", "target-fx", "target-other"].forEach(function (id) {
+    ["target-equity", "target-bond", "target-crypto", "target-cash", "target-fx", "target-other"].forEach(function (id) {
       document.getElementById(id).addEventListener("input", updateAllocationTargetLiveSum);
     });
 
@@ -4264,6 +4288,8 @@
       const payload = {
         targets: {
           equity: Math.round(Number(document.getElementById("target-equity").value) || 0),
+          bond: Math.round(Number(document.getElementById("target-bond").value) || 0),
+          crypto: Math.round(Number(document.getElementById("target-crypto").value) || 0),
           cash: Math.round(Number(document.getElementById("target-cash").value) || 0),
           fx: Math.round(Number(document.getElementById("target-fx").value) || 0),
           other: Math.round(Number(document.getElementById("target-other").value) || 0)
@@ -4357,12 +4383,24 @@
         return;
       }
 
+      const selectedClass = document.getElementById("trade-asset-class").value;
+      const inferredClass =
+        selectedClass && selectedClass !== "auto"
+          ? selectedClass
+          : /^(BTC|ETH|SOL|USDT|USDC|BNB|XRP|ADA|DOGE)$/.test(symbol)
+          ? "crypto"
+          : /^00\d+B$/.test(symbol) || /^(TLT|BND|IEF|SHY|AGG|LQD|HYG)$/.test(symbol)
+          ? "bond"
+          : /^00/.test(symbol)
+          ? "etf"
+          : "stock";
+
       closeModal("modal-trade");
       saveDoc("trades", editId, {
         symbol: symbol,
         name: name,
-        assetClass: /^00/.test(symbol) ? "etf" : "stock",
-        market: "TW",
+        assetClass: inferredClass,
+        market: inferredClass === "crypto" ? "CRYPTO" : "TW",
         side: state.tradeSide,
         quantity: qty,
         price: state.tradeSide === "split" || state.tradeSide === "stockDividend" ? 0 : price,

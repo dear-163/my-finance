@@ -369,8 +369,17 @@
   }
 
   function inferAssetClass(symbol, explicitClass) {
-    if (explicitClass === "etf" || explicitClass === "stock") return explicitClass;
+    if (
+      explicitClass === "etf" ||
+      explicitClass === "stock" ||
+      explicitClass === "bond" ||
+      explicitClass === "crypto"
+    ) {
+      return explicitClass;
+    }
     const s = String(symbol || "").trim().toUpperCase();
+    if (/^(BTC|ETH|SOL|USDT|USDC|BNB|XRP|ADA|DOGE)$/.test(s)) return "crypto";
+    if (/^00\d+B$/.test(s) || /^(TLT|BND|IEF|SHY|AGG|LQD|HYG)$/.test(s)) return "bond";
     return /^00/.test(s) ? "etf" : "stock";
   }
 
@@ -641,6 +650,8 @@
   function computeAssetAllocation(accountBalances, manualAssets, portfolioSummary, targetConfig) {
     const classBuckets = {
       equity: { key: "equity", label: "股票與 ETF", amountTwd: 0 },
+      bond: { key: "bond", label: "債券／債券 ETF", amountTwd: 0 },
+      crypto: { key: "crypto", label: "加密貨幣", amountTwd: 0 },
       cash: { key: "cash", label: "現金與台幣存款", amountTwd: 0 },
       fx: { key: "fx", label: "外幣存款與外幣資產", amountTwd: 0 },
       other: { key: "other", label: "儲蓄險／不動產／其他", amountTwd: 0 }
@@ -650,6 +661,8 @@
     const marketBuckets = {
       tw_stock: { key: "tw_stock", label: "台股個股", amountTwd: 0 },
       tw_etf: { key: "tw_etf", label: "台灣 ETF", amountTwd: 0 },
+      bond_market: { key: "bond_market", label: "債券市場", amountTwd: 0 },
+      crypto_market: { key: "crypto_market", label: "加密貨幣市場", amountTwd: 0 },
       domestic_cash: { key: "domestic_cash", label: "國內現金與存款", amountTwd: 0 },
       fx_overseas: { key: "fx_overseas", label: "外幣資產", amountTwd: 0 },
       manual_other: { key: "manual_other", label: "儲蓄險／不動產／其他", amountTwd: 0 }
@@ -678,7 +691,10 @@
         const hz = horizonBuckets[acc.horizon] ? acc.horizon : "short";
         horizonBuckets[hz].amountTwd += ab.assetTwd;
 
-        if (cur !== "TWD" || acc.type === "fx") {
+        if (acc.type === "crypto_wallet") {
+          classBuckets.crypto.amountTwd += ab.assetTwd;
+          marketBuckets.crypto_market.amountTwd += ab.assetTwd;
+        } else if (cur !== "TWD" || acc.type === "fx") {
           classBuckets.fx.amountTwd += ab.assetTwd;
           marketBuckets.fx_overseas.amountTwd += ab.assetTwd;
         } else {
@@ -692,9 +708,17 @@
       const valTwd = Math.max(0, Math.round(Number(ma.value) || 0));
       if (valTwd <= 0) return;
       grossAssetsTwd += valTwd;
-      classBuckets.other.amountTwd += valTwd;
+      if (ma.type === "bond") {
+        classBuckets.bond.amountTwd += valTwd;
+        marketBuckets.bond_market.amountTwd += valTwd;
+      } else if (ma.type === "crypto") {
+        classBuckets.crypto.amountTwd += valTwd;
+        marketBuckets.crypto_market.amountTwd += valTwd;
+      } else {
+        classBuckets.other.amountTwd += valTwd;
+        marketBuckets.manual_other.amountTwd += valTwd;
+      }
       currencyBuckets.TWD = (currencyBuckets.TWD || 0) + valTwd;
-      marketBuckets.manual_other.amountTwd += valTwd;
       const hz = horizonBuckets[ma.horizon] ? ma.horizon : "long";
       horizonBuckets[hz].amountTwd += valTwd;
     });
@@ -703,20 +727,30 @@
     openHoldings.forEach(function (h) {
       if (h.marketValueTwd <= 0) return;
       grossAssetsTwd += h.marketValueTwd;
-      classBuckets.equity.amountTwd += h.marketValueTwd;
-      currencyBuckets.TWD = (currencyBuckets.TWD || 0) + h.marketValueTwd;
-      if (h.assetClass === "etf") {
-        marketBuckets.tw_etf.amountTwd += h.marketValueTwd;
+      if (h.assetClass === "bond") {
+        classBuckets.bond.amountTwd += h.marketValueTwd;
+        marketBuckets.bond_market.amountTwd += h.marketValueTwd;
+      } else if (h.assetClass === "crypto") {
+        classBuckets.crypto.amountTwd += h.marketValueTwd;
+        marketBuckets.crypto_market.amountTwd += h.marketValueTwd;
       } else {
-        marketBuckets.tw_stock.amountTwd += h.marketValueTwd;
+        classBuckets.equity.amountTwd += h.marketValueTwd;
+        if (h.assetClass === "etf") {
+          marketBuckets.tw_etf.amountTwd += h.marketValueTwd;
+        } else {
+          marketBuckets.tw_stock.amountTwd += h.marketValueTwd;
+        }
       }
+      currencyBuckets.TWD = (currencyBuckets.TWD || 0) + h.marketValueTwd;
       horizonBuckets.long.amountTwd += h.marketValueTwd;
     });
 
     const targets = (targetConfig && targetConfig.targets) || {
-      equity: 60,
-      cash: 20,
-      fx: 10,
+      equity: 50,
+      bond: 15,
+      crypto: 5,
+      cash: 15,
+      fx: 5,
       other: 10
     };
     const driftThreshold =
@@ -724,7 +758,7 @@
         ? Number(targetConfig.driftThreshold)
         : 5;
 
-    const rebalanceRows = ["equity", "cash", "fx", "other"].map(function (key) {
+    const rebalanceRows = ["equity", "bond", "crypto", "cash", "fx", "other"].map(function (key) {
       const b = classBuckets[key];
       const targetPct = Number(targets[key]) || 0;
       const actualPct = grossAssetsTwd > 0 ? (b.amountTwd / grossAssetsTwd) * 100 : 0;

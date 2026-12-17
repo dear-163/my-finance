@@ -1,0 +1,915 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="WealthNote 個人資產與財務管理系統 — 免費、無廣告、隱私優先的快速記帳、資產配置與投資績效工具">
+  <title>WealthNote｜個人資產與財務管理系統</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css?v=2026121601">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳至主要內容</a>
+
+  <!-- 頂部狀態列 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#/" class="brand" aria-label="WealthNote 首頁">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <div class="brand-text">
+          <span class="brand-title">WealthNote</span>
+          <span class="brand-sub">個人資產與財務管理</span>
+        </div>
+      </a>
+
+      <div class="topbar-right">
+        <span id="sync-status-badge" class="status-pill status-pill--offline" role="status" aria-live="polite">檢查連線中</span>
+        <span id="user-display-badge" class="user-pill" hidden></span>
+        <button id="btn-topbar-logout" type="button" class="btn btn-ghost btn-sm" hidden>登出</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- 桌機版左側導覽欄 -->
+    <aside id="desktop-sidebar" class="sidebar" aria-label="主選單" hidden>
+      <nav class="sidebar-nav">
+        <a href="#/" class="nav-item" data-route="/">
+          <span class="nav-icon" aria-hidden="true">📊</span>
+          <span>首頁儀表板</span>
+        </a>
+        <a href="#/transactions" class="nav-item" data-route="/transactions">
+          <span class="nav-icon" aria-hidden="true">🧾</span>
+          <span>收支與月報</span>
+        </a>
+        <a href="#/accounts" class="nav-item" data-route="/accounts">
+          <span class="nav-icon" aria-hidden="true">🏦</span>
+          <span>帳戶與資產</span>
+        </a>
+        <a href="#/allocation" class="nav-item" data-route="/allocation">
+          <span class="nav-icon" aria-hidden="true">🎯</span>
+          <span>資產配置</span>
+        </a>
+        <a href="#/portfolio" class="nav-item" data-route="/portfolio">
+          <span class="nav-icon" aria-hidden="true">📈</span>
+          <span>投資績效</span>
+        </a>
+        <a href="#/settings" class="nav-item" data-route="/settings">
+          <span class="nav-icon" aria-hidden="true">⚙️</span>
+          <span>設定與匯出</span>
+        </a>
+      </nav>
+    </aside>
+
+    <!-- 主要內容區 -->
+    <main id="main-content" class="main-area" tabindex="-1">
+      <!-- ==================== 1. 登入頁 (#/login) ==================== -->
+      <section id="view-login" class="view-page" aria-labelledby="login-heading">
+        <div class="login-card card">
+          <div class="login-hero">
+            <div class="login-badge" aria-hidden="true">🛡️</div>
+            <h1 id="login-heading" class="login-title">WealthNote 個人資產管理</h1>
+            <p class="login-lead">
+              10 秒快速記帳、一眼掌握淨資產與配置偏離、每筆投資報酬率皆可展開驗證公式。無廣告、不公開、資料只屬於您自己。
+            </p>
+          </div>
+
+          <div id="firebase-setup-notice" class="alert-box alert-box--warn" hidden>
+            <strong>尚未偵測到有效的 Firebase 連線設定</strong>
+            <p>
+              請依課程簡報建立 Firebase 專案後，將 <code>&lt;script&gt;</code> 設定貼給 AI 寫入根目錄 <code>firebase-config.js</code>。完成設定前，您可先進入「本機離線預覽模式」測試全部功能（資料僅存於此瀏覽器）。
+            </p>
+          </div>
+
+          <div class="login-actions">
+            <button id="btn-google-login" type="button" class="btn btn-primary btn-lg btn-block">
+              使用 Google 帳號安全登入
+            </button>
+            <button id="btn-local-preview" type="button" class="btn btn-secondary btn-block">
+              本機離線預覽模式（不上傳雲端）
+            </button>
+          </div>
+
+          <div class="legal-box" aria-label="個人資料保護法告知與隱私權聲明">
+            <h2 class="legal-title">隱私權聲明與《個人資料保護法》告知事項</h2>
+            <ul class="legal-list">
+              <li><strong>蒐集目的與範圍</strong>：僅為提供個人記帳、資產統計與雲端同步服務，記錄您的 Google 識別碼（UID）、顯示名稱與您自行輸入之帳務資料。</li>
+              <li><strong>資料隔離與保護</strong>：所有資料儲存於您專屬的 Cloud Firestore `users/{uid}` 路徑下，由安全規則強制隔離，僅您本人登入後可讀寫；本站不嵌入任何廣告或第三方追蹤腳本。</li>
+              <li><strong>當事人權利</strong>：您可隨時於「設定」頁面匯出全部 JSON / CSV 資料，或一鍵永久刪除帳號與所有雲端及本機紀錄。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. 首頁儀表板 (#/) — 嚴格最多 4 張卡片 ==================== -->
+      <section id="view-home" class="view-page" aria-label="首頁儀表板" hidden>
+        <div class="home-grid-4">
+          <!-- 卡片 1：淨資產與走勢 -->
+          <article id="home-card-networth" class="card card--span-2">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">淨資產總覽（TWD）</span>
+                <div class="networth-primary-row">
+                  <strong id="home-networth-value" class="kpi-hero">NT$ 0</strong>
+                  <span id="home-networth-mom" class="delta-badge">較上月 --</span>
+                </div>
+              </div>
+              <div class="segmented" role="group" aria-label="淨值走勢區間">
+                <button type="button" class="seg-btn is-active" data-nw-range="30">1個月</button>
+                <button type="button" class="seg-btn" data-nw-range="180">6個月</button>
+                <button type="button" class="seg-btn" data-nw-range="365">1年</button>
+                <button type="button" class="seg-btn" data-nw-range="all">全部</button>
+              </div>
+            </div>
+
+            <div id="home-asset-subtotals" class="subtotal-strip" aria-label="資產與負債小計"></div>
+            <div id="chart-networth" class="chart-box chart-box--sm" role="img" aria-label="淨資產歷史走勢圖"></div>
+          </article>
+
+          <!-- 卡片 2：本月收支 -->
+          <article id="home-card-monthly" class="card">
+            <div class="card-head">
+              <div>
+                <span id="home-month-label" class="eyebrow">本月收支</span>
+                <h2 class="card-title">收支與結餘</h2>
+              </div>
+              <a href="#/transactions" class="link-btn">查看月報 →</a>
+            </div>
+
+            <div class="monthly-tri">
+              <div class="mini-stat">
+                <span class="mini-stat-label">本月收入</span>
+                <strong id="home-month-income" class="mini-stat-val">NT$ 0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">本月支出</span>
+                <strong id="home-month-expense" class="mini-stat-val">NT$ 0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">本月結餘</span>
+                <strong id="home-month-net" class="mini-stat-val">NT$ 0</strong>
+              </div>
+            </div>
+            <p id="home-month-compare" class="muted-note">與上月支出比較：尚無上月紀錄</p>
+          </article>
+
+          <!-- 卡片 3：資產配置環圖 -->
+          <article id="home-card-allocation" class="card">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">資產結構</span>
+                <h2 class="card-title">資產配置比例</h2>
+              </div>
+              <a href="#/allocation" class="link-btn">再平衡試算 →</a>
+            </div>
+            <div id="chart-home-allocation" class="chart-box chart-box--donut" role="img" aria-label="首頁資產配置圓環圖"></div>
+          </article>
+
+          <!-- 卡片 4：智慧提醒與新手 3 步驟引導 -->
+          <article id="home-card-alerts" class="card card--span-2">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">狀態檢核</span>
+                <h2 class="card-title">提醒與快速上手</h2>
+              </div>
+              <button id="btn-dismiss-onboarding" type="button" class="btn btn-ghost btn-sm" hidden>略過新手引導</button>
+            </div>
+            <div id="home-alerts-container" class="alerts-stack"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ==================== 3. 交易列表與月報 (#/transactions) ==================== -->
+      <section id="view-transactions" class="view-page" aria-labelledby="tx-page-title" hidden>
+        <div class="page-header">
+          <div>
+            <h1 id="tx-page-title" class="page-title">收支記帳與月報</h1>
+            <p class="page-subtitle">轉帳與餘額調整會更新帳戶餘額，不計入每月收支統計</p>
+          </div>
+          <div class="month-switcher" role="group" aria-label="切換月份">
+            <button id="btn-tx-prev-month" type="button" class="btn btn-secondary btn-sm" aria-label="上個月">◀</button>
+            <strong id="tx-current-month-label" class="month-label">2026 年 12 月</strong>
+            <button id="btn-tx-next-month" type="button" class="btn btn-secondary btn-sm" aria-label="下個月">▶</button>
+          </div>
+        </div>
+
+        <!-- 月報統計卡 -->
+        <div class="card section-gap">
+          <div class="report-grid">
+            <div class="report-kpis">
+              <div class="kpi-box">
+                <span class="kpi-label">當月收入</span>
+                <strong id="tx-report-income" class="kpi-num">NT$ 0</strong>
+                <span id="tx-report-income-diff" class="kpi-sub">較上月 --</span>
+              </div>
+              <div class="kpi-box">
+                <span class="kpi-label">當月支出</span>
+                <strong id="tx-report-expense" class="kpi-num">NT$ 0</strong>
+                <span id="tx-report-expense-diff" class="kpi-sub">較上月 --</span>
+              </div>
+              <div class="kpi-box">
+                <span class="kpi-label">當月結餘</span>
+                <strong id="tx-report-net" class="kpi-num">NT$ 0</strong>
+                <span id="tx-report-count" class="kpi-sub">共 0 筆收支</span>
+              </div>
+            </div>
+            <div>
+              <h2 class="subhead">類別支出排行與佔比</h2>
+              <div id="chart-tx-category" class="chart-box chart-box--sm" role="img" aria-label="當月類別支出排行圖"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 篩選與列表 -->
+        <div class="card">
+          <div class="filter-bar">
+            <select id="filter-tx-type" class="form-select" aria-label="篩選交易類型">
+              <option value="all">全部類型</option>
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+              <option value="transfer">轉帳</option>
+              <option value="adjust">餘額調整</option>
+            </select>
+            <select id="filter-tx-category" class="form-select" aria-label="篩選分類">
+              <option value="all">全部分類</option>
+            </select>
+            <select id="filter-tx-account" class="form-select" aria-label="篩選帳戶">
+              <option value="all">全部帳戶</option>
+            </select>
+            <input id="filter-tx-keyword" type="search" class="form-input" placeholder="搜尋備註、標籤或分類…" aria-label="搜尋交易關鍵字">
+          </div>
+
+          <p class="swipe-tip">提示：手機上可將單筆交易向左滑動快速編輯或刪除。</p>
+          <div id="tx-list-container" class="tx-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 4. 帳戶與資產管理 (#/accounts) ==================== -->
+      <section id="view-accounts" class="view-page" aria-labelledby="acc-page-title" hidden>
+        <div class="mobile-subtabs" aria-label="資產頁面切換">
+          <a href="#/accounts" class="subtab is-active">帳戶與手動資產</a>
+          <a href="#/allocation" class="subtab">資產配置與再平衡</a>
+        </div>
+
+        <div class="page-header">
+          <div>
+            <h1 id="acc-page-title" class="page-title">多帳戶與資產整合</h1>
+            <p class="page-subtitle">餘額 ＝ 期初餘額 ＋ 該帳戶所有交易；實際不符時可用「餘額調整」修正並保留紀錄</p>
+          </div>
+          <div class="header-btn-group">
+            <button id="btn-open-add-account" type="button" class="btn btn-primary">＋ 新增帳戶</button>
+            <button id="btn-open-add-asset" type="button" class="btn btn-secondary">＋ 手動估值資產</button>
+          </div>
+        </div>
+
+        <div class="kpi-row-3 section-gap">
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">帳戶與手動資產總額</span>
+            <strong id="acc-summary-assets" class="kpi-num">NT$ 0</strong>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">負債帳戶總額</span>
+            <strong id="acc-summary-liabilities" class="kpi-num">NT$ 0</strong>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">計入淨資產之帳戶淨額</span>
+            <strong id="acc-summary-net" class="kpi-num">NT$ 0</strong>
+          </div>
+        </div>
+
+        <div class="toolbar-between section-gap-sm">
+          <h2 class="section-title">資金與負債帳戶（依類型分組）</h2>
+          <label class="checkbox-inline">
+            <input id="chk-show-archived-accounts" type="checkbox">
+            <span>顯示已封存帳戶</span>
+          </label>
+        </div>
+        <div id="accounts-grouped-container" class="stack-md section-gap"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">無市場報價資產（不動產／儲蓄險／其他）</h2>
+              <p class="muted-note">手動維護估值與估值日期，一併納入資產總覽與資產配置計算</p>
+            </div>
+          </div>
+          <div id="manual-assets-container" class="stack-sm"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. 資產配置與再平衡 (#/allocation) ==================== -->
+      <section id="view-allocation" class="view-page" aria-labelledby="alloc-page-title" hidden>
+        <div class="mobile-subtabs" aria-label="資產頁面切換">
+          <a href="#/accounts" class="subtab">帳戶與手動資產</a>
+          <a href="#/allocation" class="subtab is-active">資產配置與再平衡</a>
+        </div>
+
+        <div class="page-header">
+          <div>
+            <h1 id="alloc-page-title" class="page-title">資產配置與再平衡試算</h1>
+            <p class="page-subtitle">檢視不同維度的資產分佈，對照目標比例算出再平衡所需增減金額</p>
+          </div>
+          <div class="segmented" role="group" aria-label="配置檢視維度">
+            <button type="button" class="seg-btn is-active" data-alloc-dim="class">資產類別</button>
+            <button type="button" class="seg-btn" data-alloc-dim="currency">幣別</button>
+            <button type="button" class="seg-btn" data-alloc-dim="market">市場</button>
+            <button type="button" class="seg-btn" data-alloc-dim="horizon">短／中／長期</button>
+          </div>
+        </div>
+
+        <div class="two-col-grid section-gap">
+          <div class="card">
+            <h2 id="alloc-chart-heading" class="card-title">目前配置分佈（依資產類別）</h2>
+            <div id="chart-allocation-detail" class="chart-box" role="img" aria-label="資產配置分析圖"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">目標配置比例設定</h2>
+                <p class="muted-note">四項資產類別目標比例合計必須恰好等於 100%</p>
+              </div>
+              <span id="alloc-sum-pill" class="status-pill">合計 100%</span>
+            </div>
+
+            <form id="form-allocation-targets" class="form-stack" novalidate>
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="target-equity" class="form-label">股票與 ETF（%）</label>
+                  <input id="target-equity" type="number" min="0" max="100" step="1" class="form-input" required>
+                </div>
+                <div class="form-field">
+                  <label for="target-cash" class="form-label">現金與台幣存款（%）</label>
+                  <input id="target-cash" type="number" min="0" max="100" step="1" class="form-input" required>
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="target-fx" class="form-label">外幣存款與外幣資產（%）</label>
+                  <input id="target-fx" type="number" min="0" max="100" step="1" class="form-input" required>
+                </div>
+                <div class="form-field">
+                  <label for="target-other" class="form-label">儲蓄險／不動產／其他（%）</label>
+                  <input id="target-other" type="number" min="0" max="100" step="1" class="form-input" required>
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="target-drift-threshold" class="form-label">首頁偏離提醒門檻（百分點，預設 5）</label>
+                <input id="target-drift-threshold" type="number" min="1" max="50" step="1" class="form-input" required>
+              </div>
+              <p id="alloc-validation-msg" class="form-error" role="alert" hidden></p>
+              <button id="btn-save-allocation" type="submit" class="btn btn-primary">儲存目標配置</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">實際 vs 目標比例與再平衡金額試算</h2>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>資產類別</th>
+                  <th class="num">目前市值</th>
+                  <th class="num">實際比例</th>
+                  <th class="num">目標比例</th>
+                  <th class="num">偏離百分點</th>
+                  <th class="num">再平衡調整金額</th>
+                </tr>
+              </thead>
+              <tbody id="rebalance-tbody"></tbody>
+            </table>
+          </div>
+          <p class="disclaimer-note">
+            免責聲明：再平衡結果僅依您設定之目標比例計算各類別金額差額（＋為需增加配置金額、－為需減少配置金額），系統不推薦任何具體投資標的，亦不構成投資建議。
+          </p>
+        </div>
+      </section>
+
+      <!-- ==================== 6. 投資績效 (#/portfolio) ==================== -->
+      <section id="view-portfolio" class="view-page" aria-labelledby="port-page-title" hidden>
+        <div class="page-header">
+          <div>
+            <h1 id="port-page-title" class="page-title">台股與 ETF 投資績效</h1>
+            <p class="page-subtitle">所有報酬率與 XIRR 均由交易紀錄即時運算（移動平均成本法），點擊任一績效卡片或個股損益即可展開公式與來源</p>
+          </div>
+          <div class="header-btn-group">
+            <button id="btn-open-add-trade" type="button" class="btn btn-primary">＋ 新增投資交易</button>
+          </div>
+        </div>
+
+        <!-- 可點擊展開公式的 4 張投資績效指標卡 -->
+        <div class="kpi-row-4 section-gap">
+          <button type="button" class="card kpi-trace-btn" data-trace-metric="marketValue">
+            <span class="kpi-label">投資部位總市值 🔍</span>
+            <strong id="port-kpi-mv" class="kpi-num">NT$ 0</strong>
+            <span id="port-kpi-quote-status" class="kpi-sub">點擊檢視市值與報價來源</span>
+          </button>
+
+          <button type="button" class="card kpi-trace-btn" data-trace-metric="unrealized">
+            <span class="kpi-label">未實現損益（報酬率） 🔍</span>
+            <strong id="port-kpi-unrealized" class="kpi-num">NT$ 0</strong>
+            <span id="port-kpi-unrealized-pct" class="kpi-sub">成本 NT$ 0</span>
+          </button>
+
+          <button type="button" class="card kpi-trace-btn" data-trace-metric="realizedAndDiv">
+            <span class="kpi-label">已實現損益 ＋ 累計股利 🔍</span>
+            <strong id="port-kpi-realized-div" class="kpi-num">NT$ 0</strong>
+            <span id="port-kpi-div-detail" class="kpi-sub">已實現 0｜股利 0</span>
+          </button>
+
+          <button type="button" class="card kpi-trace-btn" data-trace-metric="xirr">
+            <span class="kpi-label">資金加權年化報酬（XIRR） 🔍</span>
+            <strong id="port-kpi-xirr" class="kpi-num">--</strong>
+            <span id="port-kpi-total-return" class="kpi-sub">總損益 NT$ 0</span>
+          </button>
+        </div>
+
+        <!-- 持股部位表 -->
+        <div class="card section-gap">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">持股明細與個別標的績效</h2>
+              <p class="muted-note">收盤價取自證交所（TWSE）／櫃買中心（TPEx）公開收盤資料；逾 1 個交易日未更新自動標示過期警示</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>標的代號／名稱</th>
+                  <th class="num">持有股數</th>
+                  <th class="num">平均成本</th>
+                  <th class="num">收盤價與資料日期</th>
+                  <th class="num">目前市值</th>
+                  <th class="num">未實現損益</th>
+                  <th class="num">已實現＋股利</th>
+                  <th class="num">年化 XIRR（點擊追溯）</th>
+                </tr>
+              </thead>
+              <tbody id="holdings-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 投資交易紀錄列表 -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">投資交易紀錄（買進／賣出／股利／分割）</h2>
+            <select id="filter-trade-symbol" class="form-select form-select--auto" aria-label="依標的篩選交易紀錄">
+              <option value="all">全部標的</option>
+            </select>
+          </div>
+          <div id="trades-list-container" class="tx-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 7. 設定與資料主權 (#/settings) ==================== -->
+      <section id="view-settings" class="view-page" aria-labelledby="settings-page-title" hidden>
+        <div class="page-header">
+          <div>
+            <h1 id="settings-page-title" class="page-title">設定、分類管理與資料主權</h1>
+            <p class="page-subtitle">自訂收支分類、漲跌色彩習慣，並隨時匯出或徹底刪除您的個人資料</p>
+          </div>
+        </div>
+
+        <div class="two-col-grid section-gap">
+          <!-- 顯示與偏好設定 -->
+          <div class="card">
+            <h2 class="card-title">顯示與損益配色偏好</h2>
+            <div class="form-stack">
+              <div class="form-field">
+                <label for="pref-color-scheme" class="form-label">漲跌／正負色彩習慣（同時顯示＋－號）</label>
+                <select id="pref-color-scheme" class="form-select">
+                  <option value="tw">台股習慣：紅漲（獲利／收入）、綠跌（虧損／支出）</option>
+                  <option value="intl">國際習慣：綠漲（獲利／收入）、紅跌（虧損／支出）</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="pref-theme" class="form-label">深淺色外觀主題</label>
+                <select id="pref-theme" class="form-select">
+                  <option value="system">跟隨系統設定（預設）</option>
+                  <option value="light">淺色模式</option>
+                  <option value="dark">深色模式</option>
+                </select>
+              </div>
+              <div class="fx-info-box">
+                <strong>外幣參考匯率（換算為基準幣別 TWD）</strong>
+                <p id="settings-fx-summary" class="muted-note">載入匯率資訊中…</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 資料匯出、測試假資料與刪除帳號 -->
+          <div class="card">
+            <h2 class="card-title">資料匯出、測試資料與帳號刪除（N6）</h2>
+            <p class="muted-note">所有檔案皆直接在您的瀏覽器產生並下載，不經任何第三方伺服器。</p>
+            <div class="btn-stack">
+              <button id="btn-export-json" type="button" class="btn btn-secondary">匯出完整備份（JSON）</button>
+              <button id="btn-export-tx-csv" type="button" class="btn btn-secondary">匯出收支記帳明細（CSV）</button>
+              <button id="btn-export-trades-csv" type="button" class="btn btn-secondary">匯出投資交易紀錄（CSV）</button>
+              <hr class="divider">
+              <button id="btn-seed-demo-data" type="button" class="btn btn-ghost">載入測試用假資料（供課堂展示與驗算）</button>
+              <button id="btn-delete-all-data" type="button" class="btn btn-danger">一鍵刪除帳號及全部雲端／本機資料</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 收支分類管理 -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">收支分類管理</h2>
+              <p class="muted-note">支援新增、改名、排序、封存；已使用於交易紀錄的分類不可刪除（可改名或封存）</p>
+            </div>
+            <div class="segmented" role="group" aria-label="切換支出或收入分類">
+              <button type="button" class="seg-btn is-active" data-cat-kind="expense">支出分類</button>
+              <button type="button" class="seg-btn" data-cat-kind="income">收入分類</button>
+            </div>
+          </div>
+
+          <form id="form-add-category" class="inline-add-form" novalidate>
+            <input id="new-cat-icon" type="text" class="form-input form-input--icon" maxlength="4" value="🏷️" aria-label="分類圖示">
+            <input id="new-cat-name" type="text" class="form-input" maxlength="20" placeholder="輸入新分類名稱（例如：孝親、寵物）" required aria-label="新分類名稱">
+            <button type="submit" class="btn btn-primary">＋ 新增分類</button>
+          </form>
+
+          <div id="categories-manage-list" class="stack-sm"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 手機版底部 5 項導覽列（首頁／記帳／資產／投資／更多） -->
+  <nav id="mobile-bottom-nav" class="bottom-nav" aria-label="行動版底部導覽" hidden>
+    <a href="#/" class="bottom-nav-item" data-route="/">
+      <span class="bottom-nav-icon" aria-hidden="true">📊</span>
+      <span>首頁</span>
+    </a>
+    <a href="#/transactions" class="bottom-nav-item" data-route="/transactions">
+      <span class="bottom-nav-icon" aria-hidden="true">🧾</span>
+      <span>記帳</span>
+    </a>
+    <a href="#/accounts" class="bottom-nav-item" data-route="/accounts">
+      <span class="bottom-nav-icon" aria-hidden="true">🏦</span>
+      <span>資產</span>
+    </a>
+    <a href="#/portfolio" class="bottom-nav-item" data-route="/portfolio">
+      <span class="bottom-nav-icon" aria-hidden="true">📈</span>
+      <span>投資</span>
+    </a>
+    <a href="#/settings" class="bottom-nav-item" data-route="/settings">
+      <span class="bottom-nav-icon" aria-hidden="true">⚙️</span>
+      <span>更多</span>
+    </a>
+  </nav>
+
+  <!-- 全域右下角常駐「＋」快速記帳按鈕 -->
+  <button id="fab-quick-tx" type="button" class="fab-add" aria-label="新增一筆記帳" title="快速記帳（快捷鍵 N）" hidden>
+    ＋
+  </button>
+
+  <!-- ==================== 彈出面板 1：10 秒快速記帳 ==================== -->
+  <div id="modal-quick-tx" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-tx-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-tx-title" class="modal-title">快速記帳</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-quick-tx" aria-label="關閉">✕</button>
+      </div>
+
+      <form id="form-quick-tx" class="form-stack" novalidate>
+        <input id="quick-tx-edit-id" type="hidden">
+
+        <div class="segmented segmented--full" role="group" aria-label="交易類型">
+          <button type="button" class="seg-btn is-active" data-tx-type="expense">支出</button>
+          <button type="button" class="seg-btn" data-tx-type="income">收入</button>
+          <button type="button" class="seg-btn" data-tx-type="transfer">轉帳</button>
+          <button type="button" class="seg-btn" data-tx-type="adjust">餘額調整</button>
+        </div>
+
+        <div class="form-field">
+          <label id="quick-tx-amount-label" for="quick-tx-amount" class="form-label">金額（必填）</label>
+          <input
+            id="quick-tx-amount"
+            type="number"
+            inputmode="decimal"
+            step="1"
+            min="1"
+            class="form-input form-input--hero"
+            placeholder="0"
+            required
+          >
+          <span id="quick-tx-adjust-hint" class="field-hint" hidden>輸入「調整後的帳戶實際餘額」，系統將自動計算差額並寫入調整紀錄。</span>
+        </div>
+
+        <!-- 類別點選晶片（支出／收入時顯示） -->
+        <div id="quick-tx-category-group" class="form-field">
+          <span class="form-label">選擇類別（必填）</span>
+          <div id="quick-tx-category-chips" class="chip-grid" role="radiogroup" aria-label="收支類別"></div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label id="quick-tx-account-label" for="quick-tx-account" class="form-label">帳戶</label>
+            <select id="quick-tx-account" class="form-select" required></select>
+          </div>
+          <div id="quick-tx-to-account-wrap" class="form-field" hidden>
+            <label for="quick-tx-to-account" class="form-label">轉入目標帳戶</label>
+            <select id="quick-tx-to-account" class="form-select"></select>
+          </div>
+          <div class="form-field">
+            <label for="quick-tx-date" class="form-label">日期</label>
+            <input id="quick-tx-date" type="date" class="form-input" required>
+          </div>
+        </div>
+
+        <!-- 漸進揭露：備註與標籤預設收合 -->
+        <details id="quick-tx-advanced" class="progressive-box">
+          <summary>進階選項（備註、標籤 — 選填）</summary>
+          <div class="progressive-body form-stack">
+            <div class="form-field">
+              <label for="quick-tx-note" class="form-label">備註</label>
+              <input id="quick-tx-note" type="text" class="form-input" maxlength="120" placeholder="例如：商業午餐、高鐵票">
+            </div>
+            <div class="form-field">
+              <label for="quick-tx-tags" class="form-label">標籤（以空白或逗號分隔）</label>
+              <input id="quick-tx-tags" type="text" class="form-input" maxlength="80" placeholder="例如：工作 出差">
+            </div>
+          </div>
+        </details>
+
+        <p id="quick-tx-error" class="form-error" role="alert" hidden></p>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-quick-tx">取消</button>
+          <button type="submit" class="btn btn-primary btn-lg">儲存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 彈出面板 2：新增／編輯帳戶 ==================== -->
+  <div id="modal-account" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-account-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-account-title" class="modal-title">新增帳戶</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-account" aria-label="關閉">✕</button>
+      </div>
+      <form id="form-account" class="form-stack" novalidate>
+        <input id="acc-edit-id" type="hidden">
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="acc-name" class="form-label">帳戶名稱（必填）</label>
+            <input id="acc-name" type="text" class="form-input" maxlength="40" placeholder="例如：台新薪轉戶、錢包現金" required>
+          </div>
+          <div class="form-field">
+            <label for="acc-institution" class="form-label">所屬機構（選填）</label>
+            <input id="acc-institution" type="text" class="form-input" maxlength="40" placeholder="例如：台新銀行、元大證券">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="acc-type" class="form-label">帳戶類型</label>
+            <select id="acc-type" class="form-select" required>
+              <optgroup label="資產帳戶">
+                <option value="checking">銀行活存</option>
+                <option value="cash">現金／電子錢包</option>
+                <option value="deposit">銀行定存</option>
+                <option value="fx">外幣存款</option>
+                <option value="brokerage">證券交割戶</option>
+                <option value="other_asset">其他資產帳戶</option>
+              </optgroup>
+              <optgroup label="負債帳戶">
+                <option value="credit_card">信用卡（應付帳款）</option>
+                <option value="loan">信用貸款</option>
+                <option value="mortgage">房屋貸款</option>
+                <option value="other_liability">其他負債</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="acc-currency" class="form-label">幣別</label>
+            <select id="acc-currency" class="form-select" required>
+              <option value="TWD">TWD 新台幣（整數元）</option>
+              <option value="USD">USD 美元（精確至分）</option>
+              <option value="JPY">JPY 日圓（整數円）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="acc-opening-balance" class="form-label">期初餘額（負債亦填正數金額）</label>
+            <input id="acc-opening-balance" type="number" step="0.01" min="0" value="0" class="form-input" required>
+          </div>
+          <div class="form-field">
+            <label for="acc-horizon" class="form-label">資金期限用途</label>
+            <select id="acc-horizon" class="form-select">
+              <option value="short">短期（1 年內生活／備用）</option>
+              <option value="mid">中期（1–5 年計畫）</option>
+              <option value="long">長期（5 年以上投資／退休）</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="checkbox-inline">
+          <input id="acc-include-nw" type="checkbox" checked>
+          <span>計入個人總淨資產計算</span>
+        </label>
+
+        <p id="acc-form-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-account">取消</button>
+          <button type="submit" class="btn btn-primary">儲存帳戶</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 彈出面板 3：手動估值資產 ==================== -->
+  <div id="modal-asset" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-asset-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-asset-title" class="modal-title">新增手動估值資產</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-asset" aria-label="關閉">✕</button>
+      </div>
+      <form id="form-asset" class="form-stack" novalidate>
+        <input id="asset-edit-id" type="hidden">
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="asset-name" class="form-label">資產名稱（必填）</label>
+            <input id="asset-name" type="text" class="form-input" maxlength="50" placeholder="例如：六年儲蓄險保單、自住房屋" required>
+          </div>
+          <div class="form-field">
+            <label for="asset-type" class="form-label">資產類別</label>
+            <select id="asset-type" class="form-select">
+              <option value="insurance">儲蓄型保險（保單價值）</option>
+              <option value="property">不動產</option>
+              <option value="fund">未上市櫃基金／其他投資</option>
+              <option value="other">其他手動估值資產</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="asset-value" class="form-label">目前估值（TWD 元）</label>
+            <input id="asset-value" type="number" min="0" step="1" class="form-input" required>
+          </div>
+          <div class="form-field">
+            <label for="asset-horizon" class="form-label">期限用途</label>
+            <select id="asset-horizon" class="form-select">
+              <option value="long">長期（5 年以上）</option>
+              <option value="mid">中期（1–5 年）</option>
+              <option value="short">短期（1 年內）</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="asset-valued-at" class="form-label">估值日期</label>
+          <input id="asset-valued-at" type="date" class="form-input" required>
+        </div>
+        <p id="asset-form-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-asset">取消</button>
+          <button type="submit" class="btn btn-primary">儲存資產</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 彈出面板 4：新增／編輯投資交易 ==================== -->
+  <div id="modal-trade" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-trade-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="modal-trade-title" class="modal-title">新增投資交易紀錄</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-trade" aria-label="關閉">✕</button>
+      </div>
+      <form id="form-trade" class="form-stack" novalidate>
+        <input id="trade-edit-id" type="hidden">
+
+        <div class="segmented segmented--full" role="group" aria-label="投資交易動作">
+          <button type="button" class="seg-btn is-active" data-trade-side="buy">買進</button>
+          <button type="button" class="seg-btn" data-trade-side="sell">賣出</button>
+          <button type="button" class="seg-btn" data-trade-side="cashDividend">現金股利</button>
+          <button type="button" class="seg-btn" data-trade-side="stockDividend">股票股利</button>
+          <button type="button" class="seg-btn" data-trade-side="split">分割／合併</button>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="trade-symbol" class="form-label">台股／ETF 代號（必填）</label>
+            <input id="trade-symbol" type="text" list="tw-symbol-suggestions" class="form-input" maxlength="12" placeholder="例如：0050、2330" required>
+            <datalist id="tw-symbol-suggestions">
+              <option value="0050">元大台灣50</option>
+              <option value="006208">富邦台50</option>
+              <option value="0056">元大高股息</option>
+              <option value="00878">國泰永續高股息</option>
+              <option value="00713">元大台灣高息低波</option>
+              <option value="00679B">元大美債20年</option>
+              <option value="2330">台積電</option>
+              <option value="2317">鴻海</option>
+              <option value="2454">聯發科</option>
+              <option value="2881">富邦金</option>
+              <option value="2882">國泰金</option>
+              <option value="2412">中華電</option>
+            </datalist>
+          </div>
+          <div class="form-field">
+            <label for="trade-name" class="form-label">標的名稱</label>
+            <input id="trade-name" type="text" class="form-input" maxlength="40" placeholder="例如：元大台灣50、台積電">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label id="trade-qty-label" for="trade-quantity" class="form-label">成交股數（股）</label>
+            <input id="trade-quantity" type="number" step="any" min="0.0001" class="form-input" placeholder="例如：1000" required>
+          </div>
+          <div id="trade-price-wrap" class="form-field">
+            <label id="trade-price-label" for="trade-price" class="form-label">成交單價（TWD）</label>
+            <input id="trade-price" type="number" step="0.01" min="0" class="form-input" placeholder="例如：185.5">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="trade-date" class="form-label">交易／除權息日期</label>
+            <input id="trade-date" type="date" class="form-input" required>
+          </div>
+          <div class="form-field">
+            <label for="trade-account" class="form-label">所屬券商／帳戶（選填）</label>
+            <select id="trade-account" class="form-select"></select>
+          </div>
+        </div>
+
+        <!-- 漸進揭露：手續費與證交稅預設收合，並附一鍵試算輔助 -->
+        <details id="trade-fees-details" class="progressive-box">
+          <summary>手續費與證交稅（選填，預設收合）</summary>
+          <div class="progressive-body form-stack">
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="trade-fee" class="form-label">手續費（整數 TWD）</label>
+                <input id="trade-fee" type="number" min="0" step="1" value="0" class="form-input">
+              </div>
+              <div class="form-field">
+                <label for="trade-tax" class="form-label">證交稅／補充保費（整數 TWD）</label>
+                <input id="trade-tax" type="number" min="0" step="1" value="0" class="form-input">
+              </div>
+            </div>
+            <button id="btn-calc-tw-fee" type="button" class="btn btn-secondary btn-sm">
+              依台股費率自動試算手續費（0.1425%）與賣出證交稅（股票 0.3%／ETF 0.1%）
+            </button>
+          </div>
+        </details>
+
+        <p id="trade-form-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-trade">取消</button>
+          <button type="submit" class="btn btn-primary">儲存投資紀錄</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 彈出面板 5：績效公式與來源追溯（N3） ==================== -->
+  <div id="modal-formula-trace" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-trace-title" hidden>
+    <div class="modal-sheet modal-sheet--wide">
+      <div class="modal-header">
+        <h2 id="modal-trace-title" class="modal-title">績效計算公式與資料來源追溯</h2>
+        <button type="button" class="icon-close" data-close-modal="modal-formula-trace" aria-label="關閉">✕</button>
+      </div>
+      <div id="trace-modal-body" class="trace-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-primary" data-close-modal="modal-formula-trace">了解</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 頁尾防詐與唯一官方網址聲明（N2 硬性規定） -->
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>
+        <strong>WealthNote 個人資產管理系統</strong>｜唯一官方網址：<code id="footer-official-url"></code>
+      </p>
+      <p class="footer-anti-fraud">
+        防詐騙聲明（N2）：本站純屬個人記帳與資產統計工具，不提供入金、下單或轉帳功能，<strong>本站絕不會主動聯繫您要求匯款，亦絕不索取網銀或券商密碼</strong>。無廣告、無第三方追蹤。
+      </p>
+    </div>
+  </footer>
+
+  <div id="toast-banner" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- 官方 CDN：Apache ECharts 與 Firebase JS SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-app-check-compat.js"></script>
+  <script src="firebase-config.js?v=2026121601"></script>
+  <script src="portfolio-engine.js?v=2026121601"></script>
+  <script src="app.js?v=2026121601"></script>
+</body>
+</html>

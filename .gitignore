@@ -1,0 +1,21 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node & Dependencies (僅本機執行測試或排程腳本時產生)
+node_modules/
+npm-debug.log*
+firebase-debug.log*
+firestore-debug.log*
+
+# 機密金鑰與個人敏感檔案（嚴禁推上公開 GitHub Repo！）
+.env
+.env.*
+*serviceAccount*.json
+*service-account*.json
+firebase-adminsdk-*.json
+private-*.json
+real-data/
+*.secret

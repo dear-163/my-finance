@@ -1,0 +1,27 @@
+name: Update TWSE & TPEx Daily Closing Prices
+
+on:
+  schedule:
+    # 週一至週五台灣時間 15:30（UTC 07:30）自動抓取當日收盤價
+    - cron: "30 7 * * 1-5"
+  workflow_dispatch:
+
+jobs:
+  sync-market-prices:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install firebase-admin
+        run: npm install --no-save firebase-admin
+
+      - name: Fetch TWSE/TPEx quotes & write to Firestore
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: node scripts/fetch-prices.mjs

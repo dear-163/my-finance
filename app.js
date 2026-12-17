@@ -1,0 +1,3633 @@
+(function () {
+  "use strict";
+
+  const Engine = window.WealthEngine;
+
+  const LOCAL_KEYS = Object.freeze({
+    previewMode: "wn_preview_mode",
+    previewData: "wn_preview_data_v1",
+    lastAccountId: "wn_last_account_id",
+    theme: "wn_pref_theme",
+    gainScheme: "wn_pref_gain_scheme",
+    dismissOnboarding: "wn_dismiss_onboarding"
+  });
+
+  const DEFAULT_CATEGORIES = Object.freeze([
+    { id: "cat_exp_food", name: "飲食", kind: "expense", icon: "🍱", order: 1, archived: false },
+    { id: "cat_exp_transport", name: "交通", kind: "expense", icon: "🚆", order: 2, archived: false },
+    { id: "cat_exp_housing", name: "居住", kind: "expense", icon: "🏠", order: 3, archived: false },
+    { id: "cat_exp_daily", name: "日用", kind: "expense", icon: "🧻", order: 4, archived: false },
+    { id: "cat_exp_fun", name: "娛樂", kind: "expense", icon: "🎮", order: 5, archived: false },
+    { id: "cat_exp_medical", name: "醫療", kind: "expense", icon: "🏥", order: 6, archived: false },
+    { id: "cat_exp_edu", name: "教育", kind: "expense", icon: "📚", order: 7, archived: false },
+    { id: "cat_exp_insure", name: "保險", kind: "expense", icon: "🛡️", order: 8, archived: false },
+    { id: "cat_exp_other", name: "其他", kind: "expense", icon: "📦", order: 9, archived: false },
+    { id: "cat_inc_salary", name: "薪資", kind: "income", icon: "💰", order: 1, archived: false },
+    { id: "cat_inc_bonus", name: "獎金", kind: "income", icon: "🎉", order: 2, archived: false },
+    { id: "cat_inc_invest", name: "投資收益", kind: "income", icon: "📈", order: 3, archived: false },
+    { id: "cat_inc_other", name: "其他", kind: "income", icon: "📥", order: 4, archived: false }
+  ]);
+
+  const ACCOUNT_TYPE_LABELS = Object.freeze({
+    checking: "銀行活存",
+    cash: "現金／錢包",
+    deposit: "銀行定存",
+    fx: "外幣存款",
+    brokerage: "證券交割戶",
+    other_asset: "其他資產帳戶",
+    credit_card: "信用卡",
+    loan: "信用貸款",
+    mortgage: "房屋貸款",
+    other_liability: "其他負債"
+  });
+
+  const MANUAL_ASSET_LABELS = Object.freeze({
+    insurance: "儲蓄型保險",
+    property: "不動產",
+    fund: "未上市櫃基金／其他投資",
+    other: "其他資產"
+  });
+
+  const HORIZON_LABELS = Object.freeze({
+    short: "短期（1年內）",
+    mid: "中期（1–5年）",
+    long: "長期（5年以上）"
+  });
+
+  const SYMBOL_NAMES = Object.freeze({
+    "0050": "元大台灣50",
+    "006208": "富邦台50",
+    "0056": "元大高股息",
+    "00878": "國泰永續高股息",
+    "00713": "元大台灣高息低波",
+    "00679B": "元大美債20年",
+    "2330": "台積電",
+    "2317": "鴻海",
+    "2454": "聯發科",
+    "2881": "富邦金",
+    "2882": "國泰金",
+    "2412": "中華電"
+  });
+
+  const state = {
+    mode: "unauthenticated", // "unauthenticated" | "cloud" | "local"
+    firebaseConfigured: false,
+    auth: null,
+    db: null,
+    user: null,
+    unsubscribers: [],
+    pendingWritesCount: 0,
+    isOnline: navigator.onLine,
+
+    route: "/",
+    nwRange: "30",
+    txMonth: getTaipeiTodayStr().slice(0, 7),
+    quickTxType: "expense",
+    quickTxCategoryId: "cat_exp_food",
+    tradeSide: "buy",
+    allocDimension: "class",
+    manageCatKind: "expense",
+    showArchivedAccounts: false,
+
+    // 核心資料集合
+    accounts: [],
+    categories: [],
+    transactions: [],
+    trades: [],
+    assets: [],
+    allocationTargets: {
+      targets: { equity: 60, cash: 20, fx: 10, other: 10 },
+      driftThreshold: 5
+    },
+    snapshots: [],
+    marketPrices: {},
+    fxRates: Object.assign({}, Engine.DEFAULT_FX_RATES),
+
+    // 偏好設定
+    theme: localStorage.getItem(LOCAL_KEYS.theme) || "system",
+    gainScheme: localStorage.getItem(LOCAL_KEYS.gainScheme) || "tw",
+    onboardingDismissed: localStorage.getItem(LOCAL_KEYS.dismissOnboarding) === "1",
+
+    // ECharts 實例快取
+    charts: {},
+    snapshotTimer: null
+  };
+
+  /* ==================== 工具函式（嚴格防範 XSS，不使用 innerHTML 插入資料） ==================== */
+  function getTaipeiTodayStr() {
+    try {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Taipei",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+      });
+      return fmt.format(new Date());
+    } catch (_) {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  function shiftMonthStr(yyyyMm, deltaMonths) {
+    const parts = yyyyMm.split("-");
+    const y = Number(parts[0]);
+    const m = Number(parts[1]) - 1 + deltaMonths;
+    const d = new Date(Date.UTC(y, m, 1));
+    const ny = d.getUTCFullYear();
+    const nm = String(d.getUTCMonth() + 1).padStart(2, "0");
+    return ny + "-" + nm;
+  }
+
+  function genId(prefix) {
+    return (
+      prefix +
+      "_" +
+      Date.now().toString(36) +
+      "_" +
+      Math.random().toString(36).slice(2, 8)
+    );
+  }
+
+  function formatTwd(amountInt, withSign) {
+    const rounded = Math.round(Number(amountInt) || 0);
+    const absStr = Math.abs(rounded).toLocaleString("zh-TW");
+    if (withSign) {
+      if (rounded > 0) return "+NT$ " + absStr;
+      if (rounded < 0) return "-NT$ " + absStr;
+      return "NT$ 0";
+    }
+    return (rounded < 0 ? "-NT$ " : "NT$ ") + absStr;
+  }
+
+  function formatMinorCurrency(minorAmt, currency) {
+    const cur = currency || "TWD";
+    const major = Engine.fromMinorUnits(minorAmt, cur);
+    if (cur === "USD") {
+      const absStr = Math.abs(major).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+      return (major < 0 ? "-US$ " : "US$ ") + absStr;
+    }
+    if (cur === "JPY") {
+      return (major < 0 ? "-¥ " : "¥ ") + Math.abs(Math.round(major)).toLocaleString("zh-TW");
+    }
+    return formatTwd(major, false);
+  }
+
+  function formatPct(pctNum, withSign) {
+    if (pctNum === null || pctNum === undefined || !Number.isFinite(pctNum)) return "--";
+    const fixed = Math.abs(pctNum).toFixed(2) + "%";
+    if (withSign) {
+      if (pctNum > 0) return "+" + fixed;
+      if (pctNum < 0) return "-" + fixed;
+      return "0.00%";
+    }
+    return (pctNum < 0 ? "-" : "") + fixed;
+  }
+
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        const val = attrs[k];
+        if (val === undefined || val === null || val === false) return;
+        if (k === "className") {
+          node.className = val;
+        } else if (k === "textContent") {
+          node.textContent = String(val);
+        } else if (k === "dataset") {
+          Object.keys(val).forEach(function (dk) {
+            node.dataset[dk] = String(val[dk]);
+          });
+        } else if (k.indexOf("on") === 0 && typeof val === "function") {
+          node.addEventListener(k.slice(2).toLowerCase(), val);
+        } else if (val === true) {
+          node.setAttribute(k, "");
+        } else {
+          node.setAttribute(k, String(val));
+        }
+      });
+    }
+    if (children !== undefined && children !== null) {
+      const arr = Array.isArray(children) ? children : [children];
+      arr.forEach(function (child) {
+        if (child === null || child === undefined || child === false) return;
+        if (typeof child === "string" || typeof child === "number") {
+          node.appendChild(document.createTextNode(String(child)));
+        } else {
+          node.appendChild(child);
+        }
+      });
+    }
+    return node;
+  }
+
+  function clearNode(node) {
+    while (node && node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const banner = document.getElementById("toast-banner");
+    if (!banner) return;
+    banner.textContent = msg;
+    banner.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      banner.hidden = true;
+    }, 3200);
+  }
+
+  /* ==================== 主題、配色與官方網址顯示 ==================== */
+  function applyPreferences() {
+    const root = document.documentElement;
+    if (state.theme === "light" || state.theme === "dark") {
+      root.setAttribute("data-theme", state.theme);
+    } else {
+      root.removeAttribute("data-theme");
+    }
+    root.setAttribute("data-gain-scheme", state.gainScheme === "intl" ? "intl" : "tw");
+
+    const schemeSel = document.getElementById("pref-color-scheme");
+    if (schemeSel) schemeSel.value = state.gainScheme;
+    const themeSel = document.getElementById("pref-theme");
+    if (themeSel) themeSel.value = state.theme;
+  }
+
+  function initFooterOfficialUrl() {
+    const codeEl = document.getElementById("footer-official-url");
+    if (!codeEl) return;
+    const customLabel = typeof window.officialSiteLabel === "string" ? window.officialSiteLabel.trim() : "";
+    if (customLabel) {
+      codeEl.textContent = customLabel;
+    } else if (window.location.hostname.endsWith(".github.io")) {
+      codeEl.textContent = window.location.origin + window.location.pathname;
+    } else {
+      codeEl.textContent = window.location.origin + window.location.pathname + "（正式部署為 https://<GitHub帳號>.github.io/my-finance/）";
+    }
+  }
+
+  /* ==================== Firebase 初始化與離線預覽切換 ==================== */
+  function resolveFirebaseConfig() {
+    const cfg =
+      window.firebaseConfig ||
+      // eslint-disable-next-line no-undef
+      (typeof firebaseConfig !== "undefined" ? firebaseConfig : null);
+    if (!cfg || typeof cfg !== "object") return null;
+    if (!cfg.apiKey || cfg.apiKey === "YOUR_API_KEY" || cfg.apiKey.indexOf("YOUR_") === 0) {
+      return null;
+    }
+    if (!cfg.projectId) return null;
+    return cfg;
+  }
+
+  function updateSyncStatusBadge() {
+    const badge = document.getElementById("sync-status-badge");
+    if (!badge) return;
+
+    if (state.mode === "local") {
+      badge.textContent = "本機離線預覽（不上傳）";
+      badge.className = "status-pill status-pill--offline";
+      return;
+    }
+    if (state.mode !== "cloud") {
+      badge.textContent = state.firebaseConfigured ? "尚未登入" : "待設定 Firebase";
+      badge.className = "status-pill";
+      return;
+    }
+    if (!state.isOnline) {
+      badge.textContent =
+        state.pendingWritesCount > 0
+          ? "離線記帳中（待同步 " + state.pendingWritesCount + "）"
+          : "離線快取模式";
+      badge.className = "status-pill status-pill--offline";
+    } else if (state.pendingWritesCount > 0) {
+      badge.textContent = "雲端同步中…";
+      badge.className = "status-pill status-pill--offline";
+    } else {
+      badge.textContent = "Firestore 已同步";
+      badge.className = "status-pill status-pill--online";
+    }
+  }
+
+  function initFirebase() {
+    const cfg = resolveFirebaseConfig();
+    const notice = document.getElementById("firebase-setup-notice");
+
+    if (!cfg || typeof window.firebase === "undefined") {
+      state.firebaseConfigured = false;
+      if (notice) notice.hidden = false;
+      if (localStorage.getItem(LOCAL_KEYS.previewMode) === "1") {
+        enterLocalPreviewMode(false);
+      } else {
+        setAuthMode("unauthenticated");
+      }
+      return;
+    }
+
+    state.firebaseConfigured = true;
+    if (notice) notice.hidden = true;
+
+    try {
+      if (!window.firebase.apps || window.firebase.apps.length === 0) {
+        window.firebase.initializeApp(cfg);
+      }
+
+      if (
+        typeof window.firebaseAppCheckSiteKey === "string" &&
+        window.firebaseAppCheckSiteKey.trim() &&
+        typeof window.firebase.appCheck === "function"
+      ) {
+        try {
+          const appCheck = window.firebase.appCheck();
+          appCheck.activate(window.firebaseAppCheckSiteKey.trim(), true);
+        } catch (err) {
+          console.warn("App Check 初始化略過：", err);
+        }
+      }
+
+      state.auth = window.firebase.auth();
+      state.db = window.firebase.firestore();
+
+      // 啟用 Firestore 離線持久化快取（F1：飛航模式下可記帳，恢復網路後自動同步）
+      state.db
+        .enablePersistence({ synchronizeTabs: true })
+        .catch(function (err) {
+          console.warn("Firestore 離線快取提示：", err && err.code);
+        });
+
+      state.auth.onAuthStateChanged(function (fbUser) {
+        if (fbUser) {
+          localStorage.removeItem(LOCAL_KEYS.previewMode);
+          state.user = {
+            uid: fbUser.uid,
+            displayName: fbUser.displayName || fbUser.email || "Google 使用者",
+            email: fbUser.email || ""
+          };
+          setAuthMode("cloud");
+          subscribeCloudData(fbUser.uid);
+        } else if (localStorage.getItem(LOCAL_KEYS.previewMode) === "1") {
+          enterLocalPreviewMode(false);
+        } else {
+          teardownCloudListeners();
+          state.user = null;
+          setAuthMode("unauthenticated");
+        }
+      });
+    } catch (err) {
+      console.error("Firebase 初始化錯誤：", err);
+      state.firebaseConfigured = false;
+      if (notice) notice.hidden = false;
+      setAuthMode("unauthenticated");
+    }
+  }
+
+  function teardownCloudListeners() {
+    state.unsubscribers.forEach(function (unsub) {
+      if (typeof unsub === "function") unsub();
+    });
+    state.unsubscribers = [];
+    state.pendingWritesCount = 0;
+  }
+
+  function setAuthMode(mode) {
+    state.mode = mode;
+    const isAuthed = mode === "cloud" || mode === "local";
+
+    const sidebar = document.getElementById("desktop-sidebar");
+    const bottomNav = document.getElementById("mobile-bottom-nav");
+    const fab = document.getElementById("fab-quick-tx");
+    const logoutBtn = document.getElementById("btn-topbar-logout");
+    const userBadge = document.getElementById("user-display-badge");
+
+    if (sidebar) sidebar.hidden = !isAuthed;
+    if (bottomNav) bottomNav.hidden = !isAuthed;
+    if (fab) fab.hidden = !isAuthed;
+    if (logoutBtn) logoutBtn.hidden = !isAuthed;
+
+    if (userBadge) {
+      if (isAuthed && state.user) {
+        userBadge.textContent = state.user.displayName;
+        userBadge.hidden = false;
+      } else {
+        userBadge.hidden = true;
+      }
+    }
+
+    updateSyncStatusBadge();
+
+    if (!isAuthed) {
+      if (window.location.hash !== "#/login") {
+        window.location.hash = "#/login";
+      }
+      handleRouteChange();
+    } else {
+      if (!window.location.hash || window.location.hash === "#/login") {
+        window.location.hash = "#/";
+      }
+      handleRouteChange();
+    }
+  }
+
+  /* ==================== 本機離線預覽儲存層 ==================== */
+  function readLocalStore() {
+    try {
+      const raw = localStorage.getItem(LOCAL_KEYS.previewData);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch (_) {
+      // ignore corrupted storage
+    }
+    return null;
+  }
+
+  function saveLocalStore() {
+    if (state.mode !== "local") return;
+    const payload = {
+      accounts: state.accounts,
+      categories: state.categories,
+      transactions: state.transactions,
+      trades: state.trades,
+      assets: state.assets,
+      allocationTargets: state.allocationTargets,
+      snapshots: state.snapshots,
+      marketPrices: state.marketPrices,
+      fxRates: state.fxRates
+    };
+    localStorage.setItem(LOCAL_KEYS.previewData, JSON.stringify(payload));
+  }
+
+  function enterLocalPreviewMode(showMsg) {
+    teardownCloudListeners();
+    localStorage.setItem(LOCAL_KEYS.previewMode, "1");
+    state.user = {
+      uid: "local_preview",
+      displayName: "本機預覽使用者",
+      email: ""
+    };
+
+    const existing = readLocalStore();
+    if (existing) {
+      state.accounts = Array.isArray(existing.accounts) ? existing.accounts : [];
+      state.categories = Array.isArray(existing.categories) && existing.categories.length
+        ? existing.categories
+        : DEFAULT_CATEGORIES.slice();
+      state.transactions = Array.isArray(existing.transactions) ? existing.transactions : [];
+      state.trades = Array.isArray(existing.trades) ? existing.trades : [];
+      state.assets = Array.isArray(existing.assets) ? existing.assets : [];
+      state.allocationTargets = existing.allocationTargets || {
+        targets: { equity: 60, cash: 20, fx: 10, other: 10 },
+        driftThreshold: 5
+      };
+      state.snapshots = Array.isArray(existing.snapshots) ? existing.snapshots : [];
+      state.marketPrices = existing.marketPrices || {};
+      state.fxRates = Object.assign({}, Engine.DEFAULT_FX_RATES, existing.fxRates || {});
+    } else {
+      state.categories = DEFAULT_CATEGORIES.slice();
+      state.accounts = [
+        {
+          id: "acc_default_cash",
+          name: "日常現金錢包",
+          institution: "現金",
+          type: "cash",
+          currency: "TWD",
+          openingBalance: 0,
+          includeInNetWorth: true,
+          horizon: "short",
+          archived: false
+        }
+      ];
+      state.transactions = [];
+      state.trades = [];
+      state.assets = [];
+      state.snapshots = [];
+      state.marketPrices = {};
+      state.fxRates = Object.assign({}, Engine.DEFAULT_FX_RATES);
+      saveLocalStore();
+    }
+
+    setAuthMode("local");
+    renderAll();
+    if (showMsg !== false) {
+      showToast("已進入本機離線預覽模式（資料僅存於此瀏覽器）");
+    }
+  }
+
+  /* ==================== Cloud Firestore 即時訂閱與預設初始化 ==================== */
+  function subscribeCloudData(uid) {
+    teardownCloudListeners();
+    const userRef = state.db.collection("users").doc(uid);
+
+    // 更新最後活躍時間與基本資料
+    userRef
+      .set(
+        {
+          displayName: state.user.displayName,
+          baseCurrency: "TWD",
+          lastActiveAt: window.firebase.firestore.FieldValue.serverTimestamp()
+        },
+        { merge: true }
+      )
+      .catch(function () {});
+
+    const pendingMap = {};
+    function trackPending(key, snap) {
+      pendingMap[key] = snap.metadata && snap.metadata.hasPendingWrites ? 1 : 0;
+      state.pendingWritesCount = Object.keys(pendingMap).reduce(function (acc, k) {
+        return acc + pendingMap[k];
+      }, 0);
+      updateSyncStatusBadge();
+    }
+
+    // 1. Categories
+    state.unsubscribers.push(
+      userRef.collection("categories").onSnapshot({ includeMetadataChanges: true }, function (snap) {
+        trackPending("categories", snap);
+        if (snap.empty) {
+          seedDefaultCloudCategories(userRef);
+          return;
+        }
+        state.categories = snap.docs
+          .map(function (d) {
+            return Object.assign({ id: d.id }, d.data());
+          })
+          .sort(function (a, b) {
+            return (Number(a.order) || 0) - (Number(b.order) || 0);
+          });
+        renderAll();
+      })
+    );
+
+    // 2. Accounts
+    state.unsubscribers.push(
+      userRef.collection("accounts").onSnapshot({ includeMetadataChanges: true }, function (snap) {
+        trackPending("accounts", snap);
+        if (snap.empty) {
+          userRef
+            .collection("accounts")
+            .doc("acc_default_cash")
+            .set({
+              name: "日常現金錢包",
+              institution: "現金",
+              type: "cash",
+              currency: "TWD",
+              openingBalance: 0,
+              includeInNetWorth: true,
+              horizon: "short",
+              archived: false
+            })
+            .catch(function () {});
+          return;
+        }
+        state.accounts = snap.docs.map(function (d) {
+          return Object.assign({ id: d.id }, d.data());
+        });
+        renderAll();
+      })
+    );
+
+    // 3. Transactions
+    state.unsubscribers.push(
+      userRef
+        .collection("transactions")
+        .orderBy("date", "desc")
+        .onSnapshot({ includeMetadataChanges: true }, function (snap) {
+          trackPending("transactions", snap);
+          state.transactions = snap.docs.map(function (d) {
+            const raw = d.data();
+            let dateStr = raw.dateStr || "";
+            if (!dateStr && raw.date && typeof raw.date.toDate === "function") {
+              dateStr = raw.date.toDate().toISOString().slice(0, 10);
+            }
+            return Object.assign({ id: d.id }, raw, { dateStr: dateStr });
+          });
+          renderAll();
+        })
+    );
+
+    // 4. Trades
+    state.unsubscribers.push(
+      userRef.collection("trades").onSnapshot({ includeMetadataChanges: true }, function (snap) {
+        trackPending("trades", snap);
+        state.trades = snap.docs.map(function (d) {
+          return Object.assign({ id: d.id }, d.data());
+        });
+        renderAll();
+      })
+    );
+
+    // 5. Manual Assets
+    state.unsubscribers.push(
+      userRef.collection("assets").onSnapshot({ includeMetadataChanges: true }, function (snap) {
+        trackPending("assets", snap);
+        state.assets = snap.docs.map(function (d) {
+          return Object.assign({ id: d.id }, d.data());
+        });
+        renderAll();
+      })
+    );
+
+    // 6. Allocation Targets
+    state.unsubscribers.push(
+      userRef
+        .collection("allocationTargets")
+        .doc("default")
+        .onSnapshot({ includeMetadataChanges: true }, function (docSnap) {
+          trackPending("alloc", docSnap);
+          if (docSnap.exists) {
+            const d = docSnap.data();
+            state.allocationTargets = {
+              targets: d.targets || { equity: 60, cash: 20, fx: 10, other: 10 },
+              driftThreshold: Number(d.driftThreshold) || 5
+            };
+          }
+          renderAll();
+        })
+    );
+
+    // 7. Snapshots
+    state.unsubscribers.push(
+      userRef.collection("snapshots").onSnapshot(function (snap) {
+        state.snapshots = snap.docs
+          .map(function (d) {
+            return Object.assign({ id: d.id }, d.data());
+          })
+          .sort(function (a, b) {
+            return String(a.id).localeCompare(String(b.id));
+          });
+        renderHomeDashboard();
+      })
+    );
+
+    // 8. Public Market Prices & FX Rates (唯讀集合)
+    state.unsubscribers.push(
+      state.db.collection("marketPrices").onSnapshot(
+        function (snap) {
+          const mp = {};
+          snap.docs.forEach(function (d) {
+            mp[d.id.toUpperCase()] = d.data();
+          });
+          state.marketPrices = mp;
+          renderAll();
+        },
+        function () {}
+      )
+    );
+
+    state.unsubscribers.push(
+      state.db.collection("fxRates").onSnapshot(
+        function (snap) {
+          const fx = Object.assign({}, Engine.DEFAULT_FX_RATES);
+          snap.docs.forEach(function (d) {
+            fx[d.id.toUpperCase()] = d.data();
+          });
+          state.fxRates = fx;
+          renderAll();
+        },
+        function () {}
+      )
+    );
+  }
+
+  function seedDefaultCloudCategories(userRef) {
+    const batch = state.db.batch();
+    DEFAULT_CATEGORIES.forEach(function (cat) {
+      const ref = userRef.collection("categories").doc(cat.id);
+      batch.set(ref, {
+        name: cat.name,
+        kind: cat.kind,
+        icon: cat.icon,
+        order: cat.order,
+        archived: false
+      });
+    });
+    batch.commit().catch(function (err) {
+      console.warn("初始化預設分類失敗：", err);
+    });
+  }
+
+  /* ==================== 統一資料寫入介面（同時支援 Cloud Firestore 與 Local 預覽） ==================== */
+  function dateStrToFirestoreTimestamp(dateStr) {
+    const parts = (dateStr || getTaipeiTodayStr()).split("-");
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 12, 0, 0);
+    return window.firebase.firestore.Timestamp.fromDate(d);
+  }
+
+  async function saveDoc(collectionName, docId, dataObj) {
+    const id = docId || genId(collectionName.slice(0, 3));
+    if (state.mode === "cloud" && state.db && state.user) {
+      const ref = state.db
+        .collection("users")
+        .doc(state.user.uid)
+        .collection(collectionName)
+        .doc(id);
+      const payload = Object.assign({}, dataObj);
+      if (collectionName === "transactions") {
+        payload.date = dateStrToFirestoreTimestamp(payload.dateStr);
+        payload.updatedAt = window.firebase.firestore.FieldValue.serverTimestamp();
+        if (!docId) {
+          payload.createdAt = window.firebase.firestore.FieldValue.serverTimestamp();
+        }
+      }
+      await ref.set(payload, { merge: true });
+      return id;
+    }
+
+    // Local preview mode
+    if (collectionName === "allocationTargets" && id === "default") {
+      state.allocationTargets = Object.assign({}, dataObj);
+    } else {
+      const list = state[collectionName];
+      if (Array.isArray(list)) {
+        const idx = list.findIndex(function (item) {
+          return item.id === id;
+        });
+        const record = Object.assign({ id: id }, dataObj);
+        if (idx >= 0) {
+          list[idx] = Object.assign({}, list[idx], record);
+        } else {
+          list.unshift(record);
+        }
+      }
+    }
+    saveLocalStore();
+    renderAll();
+    return id;
+  }
+
+  async function deleteDoc(collectionName, docId) {
+    if (state.mode === "cloud" && state.db && state.user) {
+      await state.db
+        .collection("users")
+        .doc(state.user.uid)
+        .collection(collectionName)
+        .doc(docId)
+        .delete();
+      return;
+    }
+    const list = state[collectionName];
+    if (Array.isArray(list)) {
+      state[collectionName] = list.filter(function (item) {
+        return item.id !== docId;
+      });
+    }
+    saveLocalStore();
+    renderAll();
+  }
+
+  /* ==================== 每日淨值快照（F2：寫入 snapshots/{yyyymmdd}） ==================== */
+  function upsertTodaySnapshot(allocSummary) {
+    if (state.mode !== "cloud" && state.mode !== "local") return;
+    const todayKey = getTaipeiTodayStr().replace(/-/g, "");
+    const byClass = {};
+    allocSummary.rebalanceRows.forEach(function (r) {
+      byClass[r.key] = r.amountTwd;
+    });
+    const snapObj = {
+      id: todayKey,
+      dateStr: getTaipeiTodayStr(),
+      netWorth: allocSummary.netWorthTwd,
+      assets: allocSummary.grossAssetsTwd,
+      liabilities: allocSummary.totalLiabilitiesTwd,
+      byClass: byClass
+    };
+
+    const existingIdx = state.snapshots.findIndex(function (s) {
+      return s.id === todayKey;
+    });
+    const existing = existingIdx >= 0 ? state.snapshots[existingIdx] : null;
+    if (
+      existing &&
+      existing.netWorth === snapObj.netWorth &&
+      existing.assets === snapObj.assets &&
+      existing.liabilities === snapObj.liabilities
+    ) {
+      return;
+    }
+
+    if (existingIdx >= 0) {
+      state.snapshots[existingIdx] = snapObj;
+    } else {
+      state.snapshots.push(snapObj);
+      state.snapshots.sort(function (a, b) {
+        return String(a.id).localeCompare(String(b.id));
+      });
+    }
+
+    if (state.mode === "local") {
+      saveLocalStore();
+    } else if (state.mode === "cloud" && state.db && state.user) {
+      if (state.snapshotTimer) clearTimeout(state.snapshotTimer);
+      state.snapshotTimer = setTimeout(function () {
+        if (!state.db || !state.user) return;
+        state.db
+          .collection("users")
+          .doc(state.user.uid)
+          .collection("snapshots")
+          .doc(todayKey)
+          .set(snapObj, { merge: true })
+          .catch(function () {});
+      }, 600);
+    }
+  }
+
+  /* ==================== Hash Router ==================== */
+  const VALID_ROUTES = Object.freeze([
+    "/login",
+    "/",
+    "/transactions",
+    "/accounts",
+    "/allocation",
+    "/portfolio",
+    "/settings"
+  ]);
+
+  function getHashRoute() {
+    const raw = window.location.hash || "#/";
+    const clean = raw.replace(/^#/, "") || "/";
+    return VALID_ROUTES.indexOf(clean) !== -1 ? clean : "/";
+  }
+
+  function handleRouteChange() {
+    let route = getHashRoute();
+    const isAuthed = state.mode === "cloud" || state.mode === "local";
+
+    if (!isAuthed && route !== "/login") {
+      route = "/login";
+    } else if (isAuthed && route === "/login") {
+      route = "/";
+    }
+    state.route = route;
+
+    const viewMap = {
+      "/login": "view-login",
+      "/": "view-home",
+      "/transactions": "view-transactions",
+      "/accounts": "view-accounts",
+      "/allocation": "view-allocation",
+      "/portfolio": "view-portfolio",
+      "/settings": "view-settings"
+    };
+
+    Object.keys(viewMap).forEach(function (r) {
+      const sec = document.getElementById(viewMap[r]);
+      if (sec) sec.hidden = r !== route;
+    });
+
+    // 更新導覽選單 active 狀態（手機底部「資產」涵蓋 /accounts 與 /allocation）
+    document.querySelectorAll(".nav-item").forEach(function (a) {
+      a.classList.toggle("is-active", a.dataset.route === route);
+    });
+    document.querySelectorAll(".bottom-nav-item").forEach(function (a) {
+      const active =
+        a.dataset.route === route ||
+        (a.dataset.route === "/accounts" && route === "/allocation");
+      a.classList.toggle("is-active", active);
+    });
+
+    renderAll();
+    setTimeout(resizeAllCharts, 40);
+  }
+
+  /* ==================== 核心衍生計算彙總 ==================== */
+  function getDerivedModel() {
+    const todayStr = getTaipeiTodayStr();
+    const categoriesMap = {};
+    state.categories.forEach(function (c) {
+      categoriesMap[c.id] = c;
+    });
+    const accountsMap = {};
+    state.accounts.forEach(function (a) {
+      accountsMap[a.id] = a;
+    });
+
+    const accountBalances = Engine.computeAccountBalances(
+      state.accounts,
+      state.transactions,
+      state.fxRates
+    );
+    const portfolio = Engine.computePortfolio(state.trades, state.marketPrices, todayStr);
+    const allocation = Engine.computeAssetAllocation(
+      accountBalances,
+      state.assets,
+      portfolio,
+      state.allocationTargets
+    );
+
+    return {
+      todayStr: todayStr,
+      categoriesMap: categoriesMap,
+      accountsMap: accountsMap,
+      accountBalances: accountBalances,
+      portfolio: portfolio,
+      allocation: allocation
+    };
+  }
+
+  /* ==================== 畫面渲染總控 ==================== */
+  function renderAll() {
+    if (state.mode !== "cloud" && state.mode !== "local") return;
+    const model = getDerivedModel();
+    upsertTodaySnapshot(model.allocation);
+
+    renderHomeDashboard(model);
+    renderTransactionsPage(model);
+    renderAccountsPage(model);
+    renderAllocationPage(model);
+    renderPortfolioPage(model);
+    renderSettingsPage(model);
+  }
+
+  /* ==================== 1. 首頁儀表板渲染（嚴格最多 4 張卡片） ==================== */
+  function renderHomeDashboard(passedModel) {
+    if (state.mode !== "cloud" && state.mode !== "local") return;
+    const model = passedModel || getDerivedModel();
+    const alloc = model.allocation;
+    const todayMonth = model.todayStr.slice(0, 7);
+    const prevMonth = shiftMonthStr(todayMonth, -1);
+
+    // 卡片 1：淨資產與較上月變化
+    const nwValEl = document.getElementById("home-networth-value");
+    if (nwValEl) nwValEl.textContent = formatTwd(alloc.netWorthTwd, false);
+
+    const momEl = document.getElementById("home-networth-mom");
+    if (momEl) {
+      const prevMonthPrefix = prevMonth.replace(/-/g, "");
+      const prevSnaps = state.snapshots.filter(function (s) {
+        return String(s.id).slice(0, 6) <= prevMonthPrefix;
+      });
+      if (prevSnaps.length > 0) {
+        const baseline = prevSnaps[prevSnaps.length - 1];
+        const diff = alloc.netWorthTwd - Number(baseline.netWorth || 0);
+        const pct =
+          Number(baseline.netWorth) !== 0
+            ? (diff / Math.abs(Number(baseline.netWorth))) * 100
+            : null;
+        momEl.textContent =
+          "較上月 " +
+          formatTwd(diff, true) +
+          (pct !== null ? "（" + formatPct(pct, true) + "）" : "");
+        momEl.className =
+          "delta-badge " + (diff > 0 ? "is-pos" : diff < 0 ? "is-neg" : "");
+      } else {
+        momEl.textContent = "較上月 尚無上月快照";
+        momEl.className = "delta-badge";
+      }
+    }
+
+    // 各資產類型與負債小計
+    const subStrip = document.getElementById("home-asset-subtotals");
+    if (subStrip) {
+      clearNode(subStrip);
+      alloc.rebalanceRows.forEach(function (r) {
+        subStrip.appendChild(
+          el("span", {
+            className: "subtotal-chip",
+            textContent: r.label + " " + formatTwd(r.amountTwd, false)
+          })
+        );
+      });
+      subStrip.appendChild(
+        el("span", {
+          className: "subtotal-chip",
+          textContent: "總負債 " + formatTwd(alloc.totalLiabilitiesTwd, false)
+        })
+      );
+    }
+
+    // 卡片 2：本月收支
+    const curMonthRep = Engine.computeMonthlyReport(
+      state.transactions,
+      todayMonth,
+      model.categoriesMap,
+      state.fxRates
+    );
+    const prevMonthRep = Engine.computeMonthlyReport(
+      state.transactions,
+      prevMonth,
+      model.categoriesMap,
+      state.fxRates
+    );
+
+    const mLabel = document.getElementById("home-month-label");
+    if (mLabel) mLabel.textContent = todayMonth.replace("-", " 年 ") + " 月收支";
+
+    const mInc = document.getElementById("home-month-income");
+    if (mInc) {
+      mInc.textContent = formatTwd(curMonthRep.incomeTwd, false);
+      mInc.className = "mini-stat-val val-pos";
+    }
+    const mExp = document.getElementById("home-month-expense");
+    if (mExp) {
+      mExp.textContent = formatTwd(curMonthRep.expenseTwd, false);
+      mExp.className = "mini-stat-val val-neg";
+    }
+    const mNet = document.getElementById("home-month-net");
+    if (mNet) {
+      mNet.textContent = formatTwd(curMonthRep.netTwd, true);
+      mNet.className =
+        "mini-stat-val " + (curMonthRep.netTwd >= 0 ? "val-pos" : "val-neg");
+    }
+    const mCmp = document.getElementById("home-month-compare");
+    if (mCmp) {
+      if (prevMonthRep.expenseTwd > 0) {
+        const expDiff = curMonthRep.expenseTwd - prevMonthRep.expenseTwd;
+        const expPct = (expDiff / prevMonthRep.expenseTwd) * 100;
+        mCmp.textContent =
+          "與上月支出比較：" +
+          formatTwd(expDiff, true) +
+          "（" +
+          formatPct(expPct, true) +
+          "）";
+      } else {
+        mCmp.textContent = "與上月支出比較：尚無上月支出紀錄";
+      }
+    }
+
+    // 卡片 4：提醒與首次使用 3 步驟引導
+    renderHomeAlertsAndOnboarding(model);
+
+    // 繪製首頁圖表（當在首頁時）
+    if (state.route === "/") {
+      renderNetWorthChart();
+      renderHomeAllocationChart(alloc);
+    }
+  }
+
+  function renderHomeAlertsAndOnboarding(model) {
+    const container = document.getElementById("home-alerts-container");
+    const dismissBtn = document.getElementById("btn-dismiss-onboarding");
+    if (!container) return;
+    clearNode(container);
+
+    const hasCustomAcc = state.accounts.some(function (a) {
+      return a.id !== "acc_default_cash" || Number(a.openingBalance) > 0;
+    });
+    const hasTx = state.transactions.length > 0;
+    const hasAllocSaved = Boolean(state.allocationTargets && state.allocationTargets.updatedByUser);
+
+    const allStepsDone = hasCustomAcc && hasTx && hasAllocSaved;
+    if (!state.onboardingDismissed && !allStepsDone) {
+      if (dismissBtn) dismissBtn.hidden = false;
+      const stepsWrap = el("div", { className: "onboarding-steps" }, [
+        el("div", { className: "step-card" + (hasCustomAcc ? " is-done" : "") }, [
+          el("div", null, [
+            el("strong", { textContent: (hasCustomAcc ? "✓ " : "1. ") + "建立銀行／券商帳戶" }),
+            el("p", { className: "muted-note", textContent: "設定存款、交割戶或信用卡期初餘額" })
+          ]),
+          el("a", { href: "#/accounts", className: "btn btn-secondary btn-sm", textContent: "前往設定" })
+        ]),
+        el("div", { className: "step-card" + (hasTx ? " is-done" : "") }, [
+          el("div", null, [
+            el("strong", { textContent: (hasTx ? "✓ " : "2. ") + "記下第一筆收支" }),
+            el("p", { className: "muted-note", textContent: "點擊右下角「＋」，必填僅金額與類別" })
+          ]),
+          el("button", {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            textContent: "立即記一筆",
+            onClick: function () {
+              openQuickTxModal();
+            }
+          })
+        ]),
+        el("div", { className: "step-card" + (hasAllocSaved ? " is-done" : "") }, [
+          el("div", null, [
+            el("strong", { textContent: (hasAllocSaved ? "✓ " : "3. ") + "設定目標資產配置" }),
+            el("p", { className: "muted-note", textContent: "自訂股債現金比例，偏離時自動提醒" })
+          ]),
+          el("a", { href: "#/allocation", className: "btn btn-secondary btn-sm", textContent: "設定比例" })
+        ])
+      ]);
+      container.appendChild(stepsWrap);
+    } else if (dismissBtn) {
+      dismissBtn.hidden = true;
+    }
+
+    // 偏離門檻提醒（F4 驗收條件）
+    model.allocation.driftedRows.forEach(function (dr) {
+      const actionWord = dr.rebalanceDeltaTwd > 0 ? "增加配置 " : "減少配置 ";
+      container.appendChild(
+        el("div", { className: "alert-box alert-box--warn" }, [
+          el("strong", {
+            textContent:
+              "🎯 資產配置偏離提醒：「" +
+              dr.label +
+              "」偏離目標 " +
+              formatPct(dr.driftPct, true)
+          }),
+          el("p", {
+            textContent:
+              "目前佔比 " +
+              dr.actualPct.toFixed(1) +
+              "%（目標 " +
+              dr.targetPct +
+              "%），超過門檻 ±" +
+              model.allocation.driftThreshold +
+              "%。再平衡建議" +
+              actionWord +
+              formatTwd(Math.abs(dr.rebalanceDeltaTwd), false) +
+              "。"
+          })
+        ])
+      );
+    });
+
+    // 價格過期提醒（F5 / N4 驗收條件）
+    if (model.portfolio.staleHoldingsCount > 0) {
+      container.appendChild(
+        el("div", { className: "alert-box alert-box--warn" }, [
+          el("strong", {
+            textContent:
+              "⚠️ 市場報價時效提醒：共有 " +
+              model.portfolio.staleHoldingsCount +
+              " 檔持股之收盤價尚未同步或超過 1 個交易日未更新"
+          }),
+          el("p", {
+            textContent:
+              "請確認 GitHub Actions 每日收盤價排程是否已啟用，或前往「投資績效」檢視各標的資料日期。"
+          })
+        ])
+      );
+    }
+
+    if (container.childNodes.length === 0) {
+      container.appendChild(
+        el("div", { className: "alert-box" }, [
+          el("strong", { textContent: "✅ 目前資產配置與報價狀態皆正常" }),
+          el("p", {
+            textContent:
+              "各資產類別偏離均在 ±" +
+              model.allocation.driftThreshold +
+              "% 門檻內，無異常警示。"
+          })
+        ])
+      );
+    }
+  }
+
+  /* ==================== 2. 交易列表與月報渲染 (#/transactions) ==================== */
+  function renderTransactionsPage(model) {
+    const labelEl = document.getElementById("tx-current-month-label");
+    if (labelEl) labelEl.textContent = state.txMonth.replace("-", " 年 ") + " 月";
+
+    const curRep = Engine.computeMonthlyReport(
+      state.transactions,
+      state.txMonth,
+      model.categoriesMap,
+      state.fxRates
+    );
+    const prevRep = Engine.computeMonthlyReport(
+      state.transactions,
+      shiftMonthStr(state.txMonth, -1),
+      model.categoriesMap,
+      state.fxRates
+    );
+
+    const incEl = document.getElementById("tx-report-income");
+    if (incEl) {
+      incEl.textContent = formatTwd(curRep.incomeTwd, false);
+      incEl.className = "kpi-num val-pos";
+    }
+    const expEl = document.getElementById("tx-report-expense");
+    if (expEl) {
+      expEl.textContent = formatTwd(curRep.expenseTwd, false);
+      expEl.className = "kpi-num val-neg";
+    }
+    const netEl = document.getElementById("tx-report-net");
+    if (netEl) {
+      netEl.textContent = formatTwd(curRep.netTwd, true);
+      netEl.className = "kpi-num " + (curRep.netTwd >= 0 ? "val-pos" : "val-neg");
+    }
+
+    const incDiffEl = document.getElementById("tx-report-income-diff");
+    if (incDiffEl) {
+      incDiffEl.textContent =
+        prevRep.incomeTwd > 0
+          ? "較上月 " + formatTwd(curRep.incomeTwd - prevRep.incomeTwd, true)
+          : "上月無收入紀錄";
+    }
+    const expDiffEl = document.getElementById("tx-report-expense-diff");
+    if (expDiffEl) {
+      expDiffEl.textContent =
+        prevRep.expenseTwd > 0
+          ? "較上月 " + formatTwd(curRep.expenseTwd - prevRep.expenseTwd, true)
+          : "上月無支出紀錄";
+    }
+    const cntEl = document.getElementById("tx-report-count");
+    if (cntEl) cntEl.textContent = "共 " + curRep.recordCount + " 筆收支（不含轉帳／調整）";
+
+    // 更新篩選下拉選單
+    populateTxFilterOptions();
+
+    const typeFilter = (document.getElementById("filter-tx-type") || {}).value || "all";
+    const catFilter = (document.getElementById("filter-tx-category") || {}).value || "all";
+    const accFilter = (document.getElementById("filter-tx-account") || {}).value || "all";
+    const kw = ((document.getElementById("filter-tx-keyword") || {}).value || "")
+      .trim()
+      .toLowerCase();
+
+    const filtered = state.transactions
+      .filter(function (tx) {
+        if ((tx.dateStr || "").slice(0, 7) !== state.txMonth) return false;
+        if (typeFilter !== "all" && tx.type !== typeFilter) return false;
+        if (catFilter !== "all" && tx.categoryId !== catFilter) return false;
+        if (accFilter !== "all" && tx.accountId !== accFilter && tx.toAccountId !== accFilter) {
+          return false;
+        }
+        if (kw) {
+          const cat = model.categoriesMap[tx.categoryId];
+          const catName = cat ? cat.name : "";
+          const note = tx.note || "";
+          const tags = Array.isArray(tx.tags) ? tx.tags.join(" ") : "";
+          const hay = (catName + " " + note + " " + tags).toLowerCase();
+          if (hay.indexOf(kw) === -1) return false;
+        }
+        return true;
+      })
+      .sort(function (a, b) {
+        return String(b.dateStr || "").localeCompare(String(a.dateStr || ""));
+      });
+
+    const listEl = document.getElementById("tx-list-container");
+    if (listEl) {
+      clearNode(listEl);
+      if (filtered.length === 0) {
+        listEl.appendChild(
+          el("div", {
+            className: "empty-state",
+            textContent: "本月尚無符合條件的交易紀錄，點擊右下角「＋」即可 3 秒新增一筆！"
+          })
+        );
+      } else {
+        let lastDate = "";
+        filtered.forEach(function (tx) {
+          if (tx.dateStr !== lastDate) {
+            lastDate = tx.dateStr;
+            listEl.appendChild(
+              el("div", { className: "tx-date-header", textContent: lastDate || "未標示日期" })
+            );
+          }
+          listEl.appendChild(buildTransactionRow(tx, model));
+        });
+      }
+    }
+
+    if (state.route === "/transactions") {
+      renderTxCategoryChart(curRep);
+    }
+  }
+
+  function populateTxFilterOptions() {
+    const catSel = document.getElementById("filter-tx-category");
+    if (catSel) {
+      const prev = catSel.value || "all";
+      clearNode(catSel);
+      catSel.appendChild(el("option", { value: "all", textContent: "全部分類" }));
+      state.categories.forEach(function (c) {
+        catSel.appendChild(
+          el("option", { value: c.id, textContent: (c.icon || "🏷️") + " " + c.name })
+        );
+      });
+      if ([].some.call(catSel.options, function (o) { return o.value === prev; })) {
+        catSel.value = prev;
+      }
+    }
+
+    const accSel = document.getElementById("filter-tx-account");
+    if (accSel) {
+      const prev = accSel.value || "all";
+      clearNode(accSel);
+      accSel.appendChild(el("option", { value: "all", textContent: "全部帳戶" }));
+      state.accounts.forEach(function (a) {
+        accSel.appendChild(el("option", { value: a.id, textContent: a.name }));
+      });
+      if ([].some.call(accSel.options, function (o) { return o.value === prev; })) {
+        accSel.value = prev;
+      }
+    }
+  }
+
+  function buildTransactionRow(tx, model) {
+    const cat = model.categoriesMap[tx.categoryId];
+    const fromAcc = model.accountsMap[tx.accountId];
+    const toAcc = model.accountsMap[tx.toAccountId];
+    const cur = (fromAcc && fromAcc.currency) || tx.currency || "TWD";
+
+    let icon = cat ? cat.icon : "🧾";
+    let title = cat ? cat.name : "未分類";
+    let amtText = formatMinorCurrency(tx.amount, cur);
+    let amtClass = "tx-amount";
+
+    if (tx.type === "expense") {
+      amtText = "-" + formatMinorCurrency(Math.abs(tx.amount), cur);
+      amtClass += " val-neg";
+    } else if (tx.type === "income") {
+      amtText = "+" + formatMinorCurrency(Math.abs(tx.amount), cur);
+      amtClass += " val-pos";
+    } else if (tx.type === "transfer") {
+      icon = "🔄";
+      title =
+        "轉帳：" +
+        (fromAcc ? fromAcc.name : "原帳戶") +
+        " → " +
+        (toAcc ? toAcc.name : "目標帳戶");
+    } else if (tx.type === "adjust") {
+      icon = "⚖️";
+      title = "餘額調整（" + (fromAcc ? fromAcc.name : "帳戶") + "）";
+      amtText = (tx.amount >= 0 ? "+" : "") + formatMinorCurrency(tx.amount, cur);
+    }
+
+    const metaParts = [];
+    if (fromAcc && tx.type !== "transfer") metaParts.push(fromAcc.name);
+    if (tx.note) metaParts.push(tx.note);
+    if (Array.isArray(tx.tags) && tx.tags.length) {
+      metaParts.push(
+        tx.tags
+          .map(function (t) {
+            return "#" + t;
+          })
+          .join(" ")
+      );
+    }
+
+    const row = el("div", { className: "tx-row" }, [
+      el("div", { className: "tx-row-main" }, [
+        el("span", { className: "tx-icon", "aria-hidden": "true", textContent: icon }),
+        el("div", { className: "tx-info" }, [
+          el("div", { className: "tx-title", textContent: title }),
+          el("div", { className: "tx-meta", textContent: metaParts.join(" · ") || "無備註" })
+        ])
+      ]),
+      el("div", { className: "tx-row-right" }, [
+        el("span", { className: amtClass, textContent: amtText }),
+        el("div", { className: "row-actions" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            textContent: "編輯",
+            onClick: function () {
+              openQuickTxModal(tx);
+            }
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-danger btn-sm",
+            textContent: "刪除",
+            onClick: function () {
+              if (window.confirm("確定要刪除這筆交易紀錄嗎？")) {
+                deleteDoc("transactions", tx.id).then(function () {
+                  showToast("已刪除交易，餘額已即時更新");
+                });
+              }
+            }
+          })
+        ])
+      ])
+    ]);
+
+    // 支援手機左滑手勢高亮操作（F1：左滑編輯或刪除）
+    let touchStartX = 0;
+    row.addEventListener(
+      "touchstart",
+      function (e) {
+        if (e.touches && e.touches[0]) touchStartX = e.touches[0].clientX;
+      },
+      { passive: true }
+    );
+    row.addEventListener(
+      "touchend",
+      function (e) {
+        if (!e.changedTouches || !e.changedTouches[0]) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        if (dx < -40) {
+          row.classList.add("is-swiped");
+        } else if (dx > 40) {
+          row.classList.remove("is-swiped");
+        }
+      },
+      { passive: true }
+    );
+
+    return row;
+  }
+
+  /* ==================== 3. 帳戶與手動估值資產渲染 (#/accounts) ==================== */
+  function renderAccountsPage(model) {
+    const manualSum = state.assets.reduce(function (sum, a) {
+      return sum + Math.max(0, Math.round(Number(a.value) || 0));
+    }, 0);
+    let accAssetSum = 0;
+    let accLiabSum = 0;
+    model.accountBalances.forEach(function (ab) {
+      if (ab.account.archived || ab.account.includeInNetWorth === false) return;
+      accAssetSum += ab.assetTwd;
+      accLiabSum += ab.liabilityTwd;
+    });
+
+    const sumAssetsEl = document.getElementById("acc-summary-assets");
+    if (sumAssetsEl) sumAssetsEl.textContent = formatTwd(accAssetSum + manualSum, false);
+    const sumLiabEl = document.getElementById("acc-summary-liabilities");
+    if (sumLiabEl) sumLiabEl.textContent = formatTwd(accLiabSum, false);
+    const sumNetEl = document.getElementById("acc-summary-net");
+    if (sumNetEl) sumNetEl.textContent = formatTwd(accAssetSum + manualSum - accLiabSum, false);
+
+    const groups = [
+      { key: "cash_bank", title: "現金與台幣存款帳戶", types: ["cash", "checking", "deposit"] },
+      { key: "fx_group", title: "外幣存款帳戶", types: ["fx"] },
+      { key: "invest_group", title: "證券交割與其他資產帳戶", types: ["brokerage", "other_asset"] },
+      {
+        key: "liab_group",
+        title: "信用卡與貸款負債帳戶",
+        types: ["credit_card", "loan", "mortgage", "other_liability"]
+      }
+    ];
+
+    const groupedWrap = document.getElementById("accounts-grouped-container");
+    if (groupedWrap) {
+      clearNode(groupedWrap);
+      groups.forEach(function (g) {
+        const items = model.accountBalances.filter(function (ab) {
+          if (!state.showArchivedAccounts && ab.account.archived) return false;
+          return g.types.indexOf(ab.account.type) !== -1;
+        });
+        if (items.length === 0) return;
+
+        const subtotalTwd = items.reduce(function (s, ab) {
+          return s + (ab.isLiability ? ab.liabilityTwd : ab.signedTwd);
+        }, 0);
+
+        const grid = el("div", { className: "acc-group-grid" });
+        items.forEach(function (ab) {
+          const acc = ab.account;
+          const cur = acc.currency || "TWD";
+          const balanceLabel = ab.isLiability
+            ? "應付餘額 " + formatMinorCurrency(ab.displayMinor, cur)
+            : formatMinorCurrency(ab.displayMinor, cur);
+
+          const subMeta = [
+            acc.institution || ACCOUNT_TYPE_LABELS[acc.type] || acc.type,
+            HORIZON_LABELS[acc.horizon] || "短期",
+            acc.includeInNetWorth === false ? "不計入淨值" : "計入淨值"
+          ];
+          if (cur !== "TWD") {
+            subMeta.push("折合 " + formatTwd(Math.abs(ab.signedTwd), false));
+          }
+          if (acc.archived) subMeta.push("已封存");
+
+          grid.appendChild(
+            el("div", { className: "acc-item" }, [
+              el("div", { className: "toolbar-between" }, [
+                el("strong", { textContent: acc.name }),
+                el("strong", {
+                  className: ab.isLiability ? "val-neg" : "",
+                  textContent: balanceLabel
+                })
+              ]),
+              el("div", { className: "tx-meta", textContent: subMeta.join(" · ") }),
+              el("div", { className: "row-actions" }, [
+                el("button", {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  textContent: "餘額調整",
+                  onClick: function () {
+                    openBalanceAdjustForAccount(ab);
+                  }
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm",
+                  textContent: "編輯",
+                  onClick: function () {
+                    openAccountModal(acc);
+                  }
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm",
+                  textContent: acc.archived ? "解除封存" : "封存",
+                  onClick: function () {
+                    saveDoc("accounts", acc.id, Object.assign({}, acc, { archived: !acc.archived })).then(
+                      function () {
+                        showToast(acc.archived ? "已解除封存帳戶" : "已封存帳戶（保留歷史交易）");
+                      }
+                    );
+                  }
+                })
+              ])
+            ])
+          );
+        });
+
+        groupedWrap.appendChild(
+          el("div", { className: "card" }, [
+            el("div", { className: "toolbar-between" }, [
+              el("h3", { className: "card-title", textContent: g.title }),
+              el("span", {
+                className: "status-pill",
+                textContent: "小計 " + formatTwd(subtotalTwd, false)
+              })
+            ]),
+            grid
+          ])
+        );
+      });
+
+      if (groupedWrap.childNodes.length === 0) {
+        groupedWrap.appendChild(
+          el("div", {
+            className: "empty-state",
+            textContent: "目前沒有顯示中的帳戶，請點擊上方「＋ 新增帳戶」建立。"
+          })
+        );
+      }
+    }
+
+    // 手動估值資產列表
+    const manualWrap = document.getElementById("manual-assets-container");
+    if (manualWrap) {
+      clearNode(manualWrap);
+      if (state.assets.length === 0) {
+        manualWrap.appendChild(
+          el("div", {
+            className: "empty-state",
+            textContent: "尚無不動產或儲蓄型保險等手動估值資產。"
+          })
+        );
+      } else {
+        state.assets.forEach(function (ma) {
+          manualWrap.appendChild(
+            el("div", { className: "tx-row" }, [
+              el("div", { className: "tx-info" }, [
+                el("div", { className: "tx-title", textContent: ma.name }),
+                el("div", {
+                  className: "tx-meta",
+                  textContent:
+                    (MANUAL_ASSET_LABELS[ma.type] || "其他") +
+                    " · " +
+                    (HORIZON_LABELS[ma.horizon] || "長期") +
+                    " · 估值日期：" +
+                    (ma.valuedAt || "--")
+                })
+              ]),
+              el("div", { className: "tx-row-right" }, [
+                el("strong", { className: "tx-amount", textContent: formatTwd(ma.value, false) }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm",
+                  textContent: "編輯",
+                  onClick: function () {
+                    openAssetModal(ma);
+                  }
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-danger btn-sm",
+                  textContent: "刪除",
+                  onClick: function () {
+                    if (window.confirm("確定要刪除此手動估值資產嗎？")) {
+                      deleteDoc("assets", ma.id);
+                    }
+                  }
+                })
+              ])
+            ])
+          );
+        });
+      }
+    }
+  }
+
+  /* ==================== 4. 資產配置與再平衡渲染 (#/allocation) ==================== */
+  function renderAllocationPage(model) {
+    const alloc = model.allocation;
+    const t = (state.allocationTargets && state.allocationTargets.targets) || {
+      equity: 60,
+      cash: 20,
+      fx: 10,
+      other: 10
+    };
+
+    const form = document.getElementById("form-allocation-targets");
+    if (form && document.activeElement && !form.contains(document.activeElement)) {
+      document.getElementById("target-equity").value = t.equity;
+      document.getElementById("target-cash").value = t.cash;
+      document.getElementById("target-fx").value = t.fx;
+      document.getElementById("target-other").value = t.other;
+      document.getElementById("target-drift-threshold").value =
+        state.allocationTargets.driftThreshold || 5;
+      updateAllocationTargetLiveSum();
+    }
+
+    const dimNames = {
+      class: "目前配置分佈（依資產類別）",
+      currency: "目前配置分佈（依幣別）",
+      market: "目前配置分佈（依市場）",
+      horizon: "目前配置分佈（依短／中／長期）"
+    };
+    const chartHead = document.getElementById("alloc-chart-heading");
+    if (chartHead) chartHead.textContent = dimNames[state.allocDimension] || dimNames.class;
+
+    const tbody = document.getElementById("rebalance-tbody");
+    if (tbody) {
+      clearNode(tbody);
+      alloc.rebalanceRows.forEach(function (r) {
+        let actionText = "無需調整";
+        let actionClass = "num";
+        if (r.rebalanceDeltaTwd > 0) {
+          actionText = "需買入／增加 " + formatTwd(r.rebalanceDeltaTwd, true);
+          actionClass = "num val-pos";
+        } else if (r.rebalanceDeltaTwd < 0) {
+          actionText = "需賣出／減少 " + formatTwd(r.rebalanceDeltaTwd, false);
+          actionClass = "num val-neg";
+        }
+
+        tbody.appendChild(
+          el("tr", null, [
+            el("td", null, [
+              el("strong", { textContent: r.label }),
+              r.exceedsThreshold
+                ? el("span", { className: "stale-badge", textContent: " 偏離逾門檻" })
+                : null
+            ]),
+            el("td", { className: "num", textContent: formatTwd(r.amountTwd, false) }),
+            el("td", { className: "num", textContent: r.actualPct.toFixed(2) + "%" }),
+            el("td", { className: "num", textContent: r.targetPct.toFixed(0) + "%" }),
+            el("td", {
+              className: "num " + (Math.abs(r.driftPct) >= alloc.driftThreshold ? "val-pos" : ""),
+              textContent: formatPct(r.driftPct, true)
+            }),
+            el("td", { className: actionClass, textContent: actionText })
+          ])
+        );
+      });
+    }
+
+    if (state.route === "/allocation") {
+      renderAllocationDetailChart(alloc);
+    }
+  }
+
+  function updateAllocationTargetLiveSum() {
+    const eq = Number((document.getElementById("target-equity") || {}).value) || 0;
+    const ca = Number((document.getElementById("target-cash") || {}).value) || 0;
+    const fx = Number((document.getElementById("target-fx") || {}).value) || 0;
+    const ot = Number((document.getElementById("target-other") || {}).value) || 0;
+    const sum = eq + ca + fx + ot;
+    const pill = document.getElementById("alloc-sum-pill");
+    if (pill) {
+      pill.textContent = "合計 " + sum + "%";
+      pill.className =
+        "status-pill " + (sum === 100 ? "status-pill--online" : "status-pill--offline");
+    }
+    return sum;
+  }
+
+  /* ==================== 5. 投資績效渲染 (#/portfolio) ==================== */
+  function renderPortfolioPage(model) {
+    const p = model.portfolio;
+
+    const mvEl = document.getElementById("port-kpi-mv");
+    if (mvEl) mvEl.textContent = formatTwd(p.totalMarketValueTwd, false);
+
+    const qStatus = document.getElementById("port-kpi-quote-status");
+    if (qStatus) {
+      qStatus.textContent =
+        p.staleHoldingsCount > 0
+          ? "⚠️ " + p.staleHoldingsCount + " 檔價格可能過期（點擊檢視）"
+          : "共 " + p.openHoldings.length + " 檔持股（點擊檢視來源）";
+    }
+
+    const unEl = document.getElementById("port-kpi-unrealized");
+    if (unEl) {
+      unEl.textContent = formatTwd(p.totalUnrealizedPnLTwd, true);
+      unEl.className =
+        "kpi-num " +
+        (p.totalUnrealizedPnLTwd > 0
+          ? "val-pos"
+          : p.totalUnrealizedPnLTwd < 0
+          ? "val-neg"
+          : "");
+    }
+    const unPctEl = document.getElementById("port-kpi-unrealized-pct");
+    if (unPctEl) {
+      unPctEl.textContent =
+        "未實現報酬率 " +
+        formatPct(p.portfolioUnrealizedPct, true) +
+        "｜持有成本 " +
+        formatTwd(p.totalOpenCostTwd, false);
+    }
+
+    const rdSum = p.totalRealizedPnLTwd + p.totalCashDividendTwd;
+    const rdEl = document.getElementById("port-kpi-realized-div");
+    if (rdEl) {
+      rdEl.textContent = formatTwd(rdSum, true);
+      rdEl.className =
+        "kpi-num " + (rdSum > 0 ? "val-pos" : rdSum < 0 ? "val-neg" : "");
+    }
+    const rdSub = document.getElementById("port-kpi-div-detail");
+    if (rdSub) {
+      rdSub.textContent =
+        "已實現 " +
+        formatTwd(p.totalRealizedPnLTwd, true) +
+        "｜股利 " +
+        formatTwd(p.totalCashDividendTwd, true);
+    }
+
+    const xirrEl = document.getElementById("port-kpi-xirr");
+    if (xirrEl) {
+      xirrEl.textContent = p.xirrPct !== null ? formatPct(p.xirrPct, true) : "--";
+      xirrEl.className =
+        "kpi-num " +
+        (p.xirrPct !== null && p.xirrPct > 0
+          ? "val-pos"
+          : p.xirrPct !== null && p.xirrPct < 0
+          ? "val-neg"
+          : "");
+    }
+    const totSub = document.getElementById("port-kpi-total-return");
+    if (totSub) {
+      totSub.textContent =
+        "總損益 " +
+        formatTwd(p.totalPnLTwd, true) +
+        "（總報酬率 " +
+        formatPct(p.totalReturnPct, true) +
+        "）";
+    }
+
+    // 持股明細表
+    const tbody = document.getElementById("holdings-tbody");
+    if (tbody) {
+      clearNode(tbody);
+      if (p.holdings.length === 0) {
+        tbody.appendChild(
+          el("tr", null, [
+            el("td", {
+              colspan: "8",
+              className: "empty-state",
+              textContent: "尚無投資交易紀錄，點擊右上角「＋ 新增投資交易」輸入買進紀錄即可自動計算損益與 XIRR。"
+            })
+          ])
+        );
+      } else {
+        p.holdings.forEach(function (h) {
+          const quoteCellChildren = [
+            el("div", {
+              textContent: h.closePrice > 0 ? h.closePrice.toLocaleString("zh-TW") + " 元" : "--"
+            }),
+            el("div", {
+              className: "tx-meta",
+              textContent: h.priceDate
+                ? "資料日：" + h.priceDate + "（" + h.priceSource + "）"
+                : h.priceSource
+            })
+          ];
+          if (h.shares > 0 && h.isStale) {
+            quoteCellChildren.push(
+              el("span", {
+                className: "stale-badge",
+                textContent: "⚠️ 價格可能過期（" + h.staleReason + "）"
+              })
+            );
+          }
+
+          const rPlusDiv = h.realizedPnLTwd + h.cashDividendTwd;
+
+          tbody.appendChild(
+            el("tr", null, [
+              el("td", null, [
+                el("strong", { textContent: h.symbol + " " + h.name }),
+                el("div", {
+                  className: "tx-meta",
+                  textContent: h.assetClass === "etf" ? "ETF" : "台股個股"
+                })
+              ]),
+              el("td", {
+                className: "num",
+                textContent: h.shares.toLocaleString("zh-TW") + " 股"
+              }),
+              el("td", {
+                className: "num",
+                textContent: h.shares > 0 ? h.avgCost.toFixed(2) + " 元" : "已出清"
+              }),
+              el("td", { className: "num" }, quoteCellChildren),
+              el("td", { className: "num", textContent: formatTwd(h.marketValueTwd, false) }),
+              el(
+                "td",
+                {
+                  className:
+                    "num " +
+                    (h.unrealizedPnLTwd > 0
+                      ? "val-pos"
+                      : h.unrealizedPnLTwd < 0
+                      ? "val-neg"
+                      : "")
+                },
+                [
+                  el("div", { textContent: formatTwd(h.unrealizedPnLTwd, true) }),
+                  el("div", {
+                    className: "tx-meta",
+                    textContent: h.shares > 0 ? formatPct(h.unrealizedPct, true) : "--"
+                  })
+                ]
+              ),
+              el(
+                "td",
+                {
+                  className:
+                    "num " + (rPlusDiv > 0 ? "val-pos" : rPlusDiv < 0 ? "val-neg" : "")
+                },
+                [
+                  el("div", { textContent: formatTwd(rPlusDiv, true) }),
+                  el("div", {
+                    className: "tx-meta",
+                    textContent: "股利 " + formatTwd(h.cashDividendTwd, false)
+                  })
+                ]
+              ),
+              el("td", { className: "num" }, [
+                el("button", {
+                  type: "button",
+                  className: "trace-link-btn",
+                  textContent:
+                    (h.xirrPct !== null ? formatPct(h.xirrPct, true) : "查看公式") + " 🔍",
+                  onClick: function () {
+                    openHoldingTraceModal(h, p.evalDate);
+                  }
+                })
+              ])
+            ])
+          );
+        });
+      }
+    }
+
+    // 標的篩選器與投資交易歷史列表
+    const symFilter = document.getElementById("filter-trade-symbol");
+    const selectedSym = symFilter ? symFilter.value || "all" : "all";
+    if (symFilter) {
+      clearNode(symFilter);
+      symFilter.appendChild(el("option", { value: "all", textContent: "全部標的" }));
+      p.holdings.forEach(function (h) {
+        symFilter.appendChild(
+          el("option", { value: h.symbol, textContent: h.symbol + " " + h.name })
+        );
+      });
+      if ([].some.call(symFilter.options, function (o) { return o.value === selectedSym; })) {
+        symFilter.value = selectedSym;
+      }
+    }
+
+    const tradesContainer = document.getElementById("trades-list-container");
+    if (tradesContainer) {
+      clearNode(tradesContainer);
+      const sideLabels = {
+        buy: "買進",
+        sell: "賣出",
+        cashDividend: "現金股利",
+        stockDividend: "股票股利",
+        split: "分割／合併"
+      };
+      const shownTrades = state.trades
+        .filter(function (t) {
+          return selectedSym === "all" || String(t.symbol).toUpperCase() === selectedSym;
+        })
+        .sort(function (a, b) {
+          return String(b.date || "").localeCompare(String(a.date || ""));
+        });
+
+      if (shownTrades.length === 0) {
+        tradesContainer.appendChild(
+          el("div", { className: "empty-state", textContent: "尚無投資交易紀錄。" })
+        );
+      } else {
+        shownTrades.forEach(function (tr) {
+          const detailText =
+            tr.side === "split"
+              ? "分割／合併倍率 ×" + tr.quantity
+              : tr.side === "stockDividend"
+              ? "無償配股 +" + tr.quantity + " 股"
+              : tr.side === "cashDividend"
+              ? "實領股利 " +
+                formatTwd(
+                  Math.round((Number(tr.quantity) || 1) * (Number(tr.price) || 0)) -
+                    (Number(tr.fee) || 0) -
+                    (Number(tr.tax) || 0),
+                  true
+                )
+              : tr.quantity +
+                " 股 × " +
+                tr.price +
+                " 元（手續費 " +
+                (tr.fee || 0) +
+                "、稅 " +
+                (tr.tax || 0) +
+                "）";
+
+          tradesContainer.appendChild(
+            el("div", { className: "tx-row" }, [
+              el("div", { className: "tx-info" }, [
+                el("div", {
+                  className: "tx-title",
+                  textContent:
+                    "[" +
+                    (sideLabels[tr.side] || tr.side) +
+                    "] " +
+                    tr.symbol +
+                    " " +
+                    (tr.name || "")
+                }),
+                el("div", {
+                  className: "tx-meta",
+                  textContent: (tr.date || "--") + " · " + detailText
+                })
+              ]),
+              el("div", { className: "row-actions" }, [
+                el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm",
+                  textContent: "編輯",
+                  onClick: function () {
+                    openTradeModal(tr);
+                  }
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-danger btn-sm",
+                  textContent: "刪除",
+                  onClick: function () {
+                    if (window.confirm("確定要刪除此筆投資交易嗎？所有績效將自動重新計算。")) {
+                      deleteDoc("trades", tr.id);
+                    }
+                  }
+                })
+              ])
+            ])
+          );
+        });
+      }
+    }
+  }
+
+  /* ==================== 6. 設定與分類管理渲染 (#/settings) ==================== */
+  function renderSettingsPage() {
+    const fxEl = document.getElementById("settings-fx-summary");
+    if (fxEl) {
+      const usd = state.fxRates.USD_TWD || Engine.DEFAULT_FX_RATES.USD_TWD;
+      const jpy = state.fxRates.JPY_TWD || Engine.DEFAULT_FX_RATES.JPY_TWD;
+      fxEl.textContent =
+        "USD/TWD = " +
+        usd.rate +
+        "（日期：" +
+        (usd.rateDate || "--") +
+        "）｜JPY/TWD = " +
+        jpy.rate +
+        "（日期：" +
+        (jpy.rateDate || "--") +
+        "）";
+    }
+
+    const usedCatIds = {};
+    state.transactions.forEach(function (tx) {
+      if (tx.categoryId) usedCatIds[tx.categoryId] = (usedCatIds[tx.categoryId] || 0) + 1;
+    });
+
+    const catListEl = document.getElementById("categories-manage-list");
+    if (!catListEl) return;
+    clearNode(catListEl);
+
+    const cats = state.categories
+      .filter(function (c) {
+        return c.kind === state.manageCatKind;
+      })
+      .sort(function (a, b) {
+        return (Number(a.order) || 0) - (Number(b.order) || 0);
+      });
+
+    cats.forEach(function (cat, index) {
+      const usedCount = usedCatIds[cat.id] || 0;
+      catListEl.appendChild(
+        el("div", { className: "tx-row" }, [
+          el("div", { className: "tx-row-main" }, [
+            el("span", { className: "tx-icon", textContent: cat.icon || "🏷️" }),
+            el("div", { className: "tx-info" }, [
+              el("div", {
+                className: "tx-title",
+                textContent: cat.name + (cat.archived ? "（已封存）" : "")
+              }),
+              el("div", {
+                className: "tx-meta",
+                textContent:
+                  usedCount > 0
+                    ? "已使用於 " + usedCount + " 筆交易（依規格不可刪除，可改名或封存）"
+                    : "尚未使用"
+              })
+            ])
+          ]),
+          el("div", { className: "row-actions" }, [
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              disabled: index === 0,
+              textContent: "↑",
+              "aria-label": "上移",
+              onClick: function () {
+                swapCategoryOrder(cats[index], cats[index - 1]);
+              }
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              disabled: index === cats.length - 1,
+              textContent: "↓",
+              "aria-label": "下移",
+              onClick: function () {
+                swapCategoryOrder(cats[index], cats[index + 1]);
+              }
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              textContent: "改名",
+              onClick: function () {
+                const nextName = window.prompt("輸入新的分類名稱：", cat.name);
+                if (nextName && nextName.trim()) {
+                  saveDoc("categories", cat.id, Object.assign({}, cat, { name: nextName.trim() }));
+                }
+              }
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              textContent: cat.archived ? "解封" : "封存",
+              onClick: function () {
+                saveDoc("categories", cat.id, Object.assign({}, cat, { archived: !cat.archived }));
+              }
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-danger btn-sm",
+              disabled: usedCount > 0,
+              title: usedCount > 0 ? "已使用過的分類不可刪除" : "刪除分類",
+              textContent: "刪除",
+              onClick: function () {
+                if (usedCount > 0) return;
+                deleteDoc("categories", cat.id);
+              }
+            })
+          ])
+        ])
+      );
+    });
+  }
+
+  function swapCategoryOrder(catA, catB) {
+    if (!catA || !catB) return;
+    const ordA = Number(catA.order) || 0;
+    const ordB = Number(catB.order) || 0;
+    const nextA = ordA === ordB ? ordB + 1 : ordB;
+    saveDoc("categories", catA.id, Object.assign({}, catA, { order: nextA }));
+    saveDoc("categories", catB.id, Object.assign({}, catB, { order: ordA }));
+  }
+
+  /* ==================== Apache ECharts 圖表渲染 ==================== */
+  function getOrCreateChart(domId) {
+    if (typeof window.echarts === "undefined") return null;
+    const dom = document.getElementById(domId);
+    if (!dom || dom.clientWidth === 0) return null;
+    if (state.charts[domId]) {
+      return state.charts[domId];
+    }
+    const chart = window.echarts.init(dom);
+    state.charts[domId] = chart;
+    return chart;
+  }
+
+  function resizeAllCharts() {
+    Object.keys(state.charts).forEach(function (k) {
+      if (state.charts[k]) state.charts[k].resize();
+    });
+  }
+
+  function getChartTextColor() {
+    const isDark =
+      state.theme === "dark" ||
+      (state.theme === "system" &&
+        window.matchMedia &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches);
+    return isDark ? "#cbd5e1" : "#334155";
+  }
+
+  function renderNetWorthChart() {
+    const chart = getOrCreateChart("chart-networth");
+    if (!chart) return;
+
+    let snaps = state.snapshots.slice().sort(function (a, b) {
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+    if (state.nwRange !== "all") {
+      const days = Number(state.nwRange) || 30;
+      const cutoffMs = Date.now() - days * 86400000;
+      snaps = snaps.filter(function (s) {
+        const dStr =
+          s.dateStr ||
+          String(s.id).slice(0, 4) + "-" + String(s.id).slice(4, 6) + "-" + String(s.id).slice(6, 8);
+        return Date.parse(dStr) >= cutoffMs;
+      });
+    }
+
+    const xData = snaps.map(function (s) {
+      return (
+        s.dateStr ||
+        String(s.id).slice(0, 4) + "-" + String(s.id).slice(4, 6) + "-" + String(s.id).slice(6, 8)
+      ).slice(5);
+    });
+    const yData = snaps.map(function (s) {
+      return Number(s.netWorth) || 0;
+    });
+
+    const textColor = getChartTextColor();
+    chart.setOption({
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: function (val) {
+          return formatTwd(val, false);
+        }
+      },
+      grid: { left: 14, right: 18, top: 18, bottom: 24, containLabel: true },
+      xAxis: {
+        type: "category",
+        data: xData,
+        axisLabel: { color: textColor }
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: {
+          color: textColor,
+          formatter: function (v) {
+            if (Math.abs(v) >= 10000) return (v / 10000).toFixed(0) + "萬";
+            return v;
+          }
+        },
+        splitLine: { lineStyle: { opacity: 0.18 } }
+      },
+      series: [
+        {
+          name: "淨資產",
+          type: "line",
+          smooth: true,
+          symbolSize: 7,
+          data: yData,
+          lineStyle: { width: 3, color: "#0f766e" },
+          itemStyle: { color: "#0f766e" },
+          areaStyle: {
+            color: "rgba(20, 184, 166, 0.18)"
+          }
+        }
+      ]
+    });
+  }
+
+  function renderHomeAllocationChart(alloc) {
+    const chart = getOrCreateChart("chart-home-allocation");
+    if (!chart) return;
+    const data = alloc.rebalanceRows
+      .filter(function (r) {
+        return r.amountTwd > 0;
+      })
+      .map(function (r) {
+        return { name: r.label, value: r.amountTwd };
+      });
+
+    chart.setOption({
+      tooltip: {
+        trigger: "item",
+        formatter: function (params) {
+          return params.name + "：" + formatTwd(params.value, false) + "（" + params.percent + "%）";
+        }
+      },
+      legend: {
+        bottom: 0,
+        textStyle: { color: getChartTextColor() }
+      },
+      color: ["#0f766e", "#2563eb", "#d97706", "#7c3aed"],
+      series: [
+        {
+          type: "pie",
+          radius: ["45%", "72%"],
+          center: ["50%", "44%"],
+          label: { show: false },
+          data: data.length ? data : [{ name: "尚無資產", value: 1 }]
+        }
+      ]
+    });
+  }
+
+  function renderTxCategoryChart(curRep) {
+    const chart = getOrCreateChart("chart-tx-category");
+    if (!chart) return;
+    const list = curRep.expenseBreakdown.slice(0, 6).reverse();
+    const textColor = getChartTextColor();
+
+    chart.setOption({
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        valueFormatter: function (val) {
+          return formatTwd(val, false);
+        }
+      },
+      grid: { left: 12, right: 24, top: 10, bottom: 20, containLabel: true },
+      xAxis: {
+        type: "value",
+        axisLabel: { color: textColor },
+        splitLine: { lineStyle: { opacity: 0.15 } }
+      },
+      yAxis: {
+        type: "category",
+        data: list.length
+          ? list.map(function (i) {
+              return i.icon + " " + i.name + " (" + i.pct.toFixed(0) + "%)";
+            })
+          : ["尚無支出"],
+        axisLabel: { color: textColor }
+      },
+      series: [
+        {
+          type: "bar",
+          barMaxWidth: 22,
+          itemStyle: { color: "#0f766e", borderRadius: [0, 6, 6, 0] },
+          data: list.length
+            ? list.map(function (i) {
+                return i.amountTwd;
+              })
+            : [0]
+        }
+      ]
+    });
+  }
+
+  function renderAllocationDetailChart(alloc) {
+    const chart = getOrCreateChart("chart-allocation-detail");
+    if (!chart) return;
+    const rows = alloc.dimensions[state.allocDimension] || [];
+
+    chart.setOption({
+      tooltip: {
+        trigger: "item",
+        formatter: function (p) {
+          return p.name + "：" + formatTwd(p.value, false) + "（" + p.percent + "%）";
+        }
+      },
+      legend: {
+        bottom: 0,
+        textStyle: { color: getChartTextColor() }
+      },
+      color: ["#0f766e", "#2563eb", "#d97706", "#7c3aed", "#db2777", "#059669"],
+      series: [
+        {
+          type: "pie",
+          radius: ["42%", "70%"],
+          center: ["50%", "45%"],
+          label: {
+            color: getChartTextColor(),
+            formatter: "{b}\n{d}%"
+          },
+          data: rows.length
+            ? rows.map(function (r) {
+                return { name: r.label, value: r.amountTwd };
+              })
+            : [{ name: "尚無資產資料", value: 1 }]
+        }
+      ]
+    });
+  }
+
+  /* ==================== 彈出面板控制：10 秒快速記帳（F1） ==================== */
+  function openModal(id) {
+    const m = document.getElementById(id);
+    if (m) m.hidden = false;
+  }
+
+  function closeModal(id) {
+    const m = document.getElementById(id);
+    if (m) m.hidden = true;
+  }
+
+  function setQuickTxType(type) {
+    state.quickTxType = type;
+    document.querySelectorAll("[data-tx-type]").forEach(function (btn) {
+      btn.classList.toggle("is-active", btn.dataset.txType === type);
+    });
+
+    const catGroup = document.getElementById("quick-tx-category-group");
+    const toAccWrap = document.getElementById("quick-tx-to-account-wrap");
+    const accLabel = document.getElementById("quick-tx-account-label");
+    const amtLabel = document.getElementById("quick-tx-amount-label");
+    const adjustHint = document.getElementById("quick-tx-adjust-hint");
+    const amtInput = document.getElementById("quick-tx-amount");
+
+    if (catGroup) catGroup.hidden = type === "transfer" || type === "adjust";
+    if (toAccWrap) toAccWrap.hidden = type !== "transfer";
+    if (accLabel) accLabel.textContent = type === "transfer" ? "轉出帳戶" : "帳戶";
+    if (adjustHint) adjustHint.hidden = type !== "adjust";
+    if (amtLabel) {
+      amtLabel.textContent =
+        type === "adjust" ? "調整後實際餘額（負債填應付正數）" : "金額（必填）";
+    }
+    if (amtInput) {
+      amtInput.min = type === "adjust" ? "0" : "0.01";
+    }
+
+    renderQuickCategoryChips();
+  }
+
+  function renderQuickCategoryChips() {
+    const wrap = document.getElementById("quick-tx-category-chips");
+    if (!wrap) return;
+    clearNode(wrap);
+    if (state.quickTxType !== "expense" && state.quickTxType !== "income") return;
+
+    const cats = state.categories.filter(function (c) {
+      return c.kind === state.quickTxType && !c.archived;
+    });
+    if (!cats.some(function (c) { return c.id === state.quickTxCategoryId; }) && cats[0]) {
+      state.quickTxCategoryId = cats[0].id;
+    }
+
+    cats.forEach(function (c) {
+      const selected = c.id === state.quickTxCategoryId;
+      wrap.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": selected ? "true" : "false",
+            className: "cat-chip" + (selected ? " is-selected" : ""),
+            onClick: function () {
+              state.quickTxCategoryId = c.id;
+              renderQuickCategoryChips();
+            }
+          },
+          [c.icon + " " + c.name]
+        )
+      );
+    });
+  }
+
+  function populateAccountSelects(defaultFromId) {
+    const activeAccounts = state.accounts.filter(function (a) {
+      return !a.archived;
+    });
+    const list = activeAccounts.length ? activeAccounts : state.accounts;
+
+    ["quick-tx-account", "quick-tx-to-account", "trade-account"].forEach(function (selId) {
+      const sel = document.getElementById(selId);
+      if (!sel) return;
+      clearNode(sel);
+      if (selId === "trade-account") {
+        sel.appendChild(el("option", { value: "", textContent: "（不綁定帳戶）" }));
+      }
+      list.forEach(function (a) {
+        sel.appendChild(
+          el("option", {
+            value: a.id,
+            textContent: a.name + " (" + (a.currency || "TWD") + ")"
+          })
+        );
+      });
+    });
+
+    const fromSel = document.getElementById("quick-tx-account");
+    if (fromSel && list.length) {
+      const preferred =
+        defaultFromId || localStorage.getItem(LOCAL_KEYS.lastAccountId) || list[0].id;
+      if (list.some(function (a) { return a.id === preferred; })) {
+        fromSel.value = preferred;
+      }
+    }
+    const toSel = document.getElementById("quick-tx-to-account");
+    if (toSel && list.length > 1 && fromSel) {
+      const other = list.find(function (a) {
+        return a.id !== fromSel.value;
+      });
+      if (other) toSel.value = other.id;
+    }
+  }
+
+  function openQuickTxModal(editTx) {
+    const errEl = document.getElementById("quick-tx-error");
+    if (errEl) errEl.hidden = true;
+
+    const titleEl = document.getElementById("modal-tx-title");
+    const editIdEl = document.getElementById("quick-tx-edit-id");
+    const amtEl = document.getElementById("quick-tx-amount");
+    const dateEl = document.getElementById("quick-tx-date");
+    const noteEl = document.getElementById("quick-tx-note");
+    const tagsEl = document.getElementById("quick-tx-tags");
+    const advEl = document.getElementById("quick-tx-advanced");
+
+    populateAccountSelects(editTx ? editTx.accountId : null);
+
+    if (editTx) {
+      titleEl.textContent = "編輯記帳紀錄";
+      editIdEl.value = editTx.id;
+      setQuickTxType(editTx.type || "expense");
+      if (editTx.categoryId) {
+        state.quickTxCategoryId = editTx.categoryId;
+        renderQuickCategoryChips();
+      }
+      const cur = editTx.currency || "TWD";
+      amtEl.value = Engine.fromMinorUnits(Math.abs(editTx.amount), cur);
+      dateEl.value = editTx.dateStr || getTaipeiTodayStr();
+      noteEl.value = editTx.note || "";
+      tagsEl.value = Array.isArray(editTx.tags) ? editTx.tags.join(" ") : "";
+      if (editTx.toAccountId) {
+        const toSel = document.getElementById("quick-tx-to-account");
+        if (toSel) toSel.value = editTx.toAccountId;
+      }
+      advEl.open = Boolean(editTx.note || (editTx.tags && editTx.tags.length));
+    } else {
+      titleEl.textContent = "快速記帳";
+      editIdEl.value = "";
+      setQuickTxType("expense");
+      amtEl.value = "";
+      dateEl.value = getTaipeiTodayStr();
+      noteEl.value = "";
+      tagsEl.value = "";
+      advEl.open = false;
+    }
+
+    const accSel = document.getElementById("quick-tx-account");
+    const selectedAcc = state.accounts.find(function (a) {
+      return accSel && a.id === accSel.value;
+    });
+    amtEl.step = selectedAcc && selectedAcc.currency === "USD" ? "0.01" : "1";
+
+    openModal("modal-quick-tx");
+    // 設計原則 2：打開後游標直接在金額欄
+    setTimeout(function () {
+      amtEl.focus();
+    }, 30);
+  }
+
+  function openBalanceAdjustForAccount(accountBalanceItem) {
+    openQuickTxModal();
+    setQuickTxType("adjust");
+    const fromSel = document.getElementById("quick-tx-account");
+    if (fromSel) fromSel.value = accountBalanceItem.id;
+    const amtEl = document.getElementById("quick-tx-amount");
+    const cur = accountBalanceItem.account.currency || "TWD";
+    amtEl.step = cur === "USD" ? "0.01" : "1";
+    amtEl.value = Engine.fromMinorUnits(Math.max(0, accountBalanceItem.displayMinor), cur);
+    setTimeout(function () {
+      amtEl.focus();
+      amtEl.select();
+    }, 40);
+  }
+
+  /* ==================== 帳戶、手動資產與投資交易彈窗 ==================== */
+  function openAccountModal(editAcc) {
+    const err = document.getElementById("acc-form-error");
+    if (err) err.hidden = true;
+    document.getElementById("modal-account-title").textContent = editAcc ? "編輯帳戶" : "新增帳戶";
+    document.getElementById("acc-edit-id").value = editAcc ? editAcc.id : "";
+    document.getElementById("acc-name").value = editAcc ? editAcc.name : "";
+    document.getElementById("acc-institution").value = editAcc ? editAcc.institution || "" : "";
+    document.getElementById("acc-type").value = editAcc ? editAcc.type : "checking";
+    document.getElementById("acc-currency").value = editAcc ? editAcc.currency || "TWD" : "TWD";
+    document.getElementById("acc-opening-balance").value = editAcc
+      ? Engine.fromMinorUnits(editAcc.openingBalance || 0, editAcc.currency || "TWD")
+      : 0;
+    document.getElementById("acc-horizon").value = editAcc ? editAcc.horizon || "short" : "short";
+    document.getElementById("acc-include-nw").checked = editAcc
+      ? editAcc.includeInNetWorth !== false
+      : true;
+    openModal("modal-account");
+  }
+
+  function openAssetModal(editAsset) {
+    const err = document.getElementById("asset-form-error");
+    if (err) err.hidden = true;
+    document.getElementById("modal-asset-title").textContent = editAsset
+      ? "編輯手動估值資產"
+      : "新增手動估值資產";
+    document.getElementById("asset-edit-id").value = editAsset ? editAsset.id : "";
+    document.getElementById("asset-name").value = editAsset ? editAsset.name : "";
+    document.getElementById("asset-type").value = editAsset ? editAsset.type : "insurance";
+    document.getElementById("asset-value").value = editAsset ? editAsset.value : "";
+    document.getElementById("asset-horizon").value = editAsset ? editAsset.horizon || "long" : "long";
+    document.getElementById("asset-valued-at").value = editAsset
+      ? editAsset.valuedAt || getTaipeiTodayStr()
+      : getTaipeiTodayStr();
+    openModal("modal-asset");
+  }
+
+  function setTradeSide(side) {
+    state.tradeSide = side;
+    document.querySelectorAll("[data-trade-side]").forEach(function (btn) {
+      btn.classList.toggle("is-active", btn.dataset.tradeSide === side);
+    });
+    const qtyLabel = document.getElementById("trade-qty-label");
+    const priceWrap = document.getElementById("trade-price-wrap");
+    const priceLabel = document.getElementById("trade-price-label");
+
+    if (side === "split") {
+      qtyLabel.textContent = "分割／合併倍率（例：1 拆 4 填 4）";
+      priceWrap.hidden = true;
+    } else if (side === "stockDividend") {
+      qtyLabel.textContent = "無償配股股數（股）";
+      priceWrap.hidden = true;
+    } else if (side === "cashDividend") {
+      qtyLabel.textContent = "參與配息股數（若直接填總股利請填 1）";
+      priceWrap.hidden = false;
+      priceLabel.textContent = "每股現金股利（或總現金股利 TWD）";
+    } else {
+      qtyLabel.textContent = "成交股數（股）";
+      priceWrap.hidden = false;
+      priceLabel.textContent = "成交單價（TWD）";
+    }
+  }
+
+  function openTradeModal(editTrade) {
+    const err = document.getElementById("trade-form-error");
+    if (err) err.hidden = true;
+    populateAccountSelects();
+
+    document.getElementById("modal-trade-title").textContent = editTrade
+      ? "編輯投資交易紀錄"
+      : "新增投資交易紀錄";
+    document.getElementById("trade-edit-id").value = editTrade ? editTrade.id : "";
+    setTradeSide(editTrade ? editTrade.side : "buy");
+    document.getElementById("trade-symbol").value = editTrade ? editTrade.symbol : "";
+    document.getElementById("trade-name").value = editTrade ? editTrade.name || "" : "";
+    document.getElementById("trade-quantity").value = editTrade ? editTrade.quantity : "";
+    document.getElementById("trade-price").value = editTrade ? editTrade.price || "" : "";
+    document.getElementById("trade-date").value = editTrade
+      ? editTrade.date || getTaipeiTodayStr()
+      : getTaipeiTodayStr();
+    document.getElementById("trade-account").value = editTrade ? editTrade.accountId || "" : "";
+    document.getElementById("trade-fee").value = editTrade ? editTrade.fee || 0 : 0;
+    document.getElementById("trade-tax").value = editTrade ? editTrade.tax || 0 : 0;
+    document.getElementById("trade-fees-details").open = Boolean(
+      editTrade && (editTrade.fee || editTrade.tax)
+    );
+    openModal("modal-trade");
+  }
+
+  /* ==================== 績效可追溯彈窗（N3：點擊任意數字展開公式與現金流） ==================== */
+  function openPortfolioKpiTraceModal(metricKey) {
+    const model = getDerivedModel();
+    const p = model.portfolio;
+    const body = document.getElementById("trace-modal-body");
+    const title = document.getElementById("modal-trace-title");
+    if (!body || !title) return;
+    clearNode(body);
+
+    title.textContent = "投資組合績效公式與現金流追溯（基準日：" + p.evalDate + "）";
+
+    let formulaText = "";
+    if (metricKey === "marketValue") {
+      formulaText =
+        "【投資部位總市值公式】\n" +
+        "總市值 ＝ ∑ (各持股目前持有股數 × 收盤價)\n" +
+        "目前總市值 ＝ " +
+        formatTwd(p.totalMarketValueTwd, false) +
+        "\n（收盤價取自 TWSE / TPEx OpenAPI 收盤資料；逾 1 個交易日未更新自動標示過期警示）";
+    } else if (metricKey === "unrealized") {
+      formulaText =
+        "【未實現損益（移動平均成本法）公式】\n" +
+        "未實現損益 ＝ 目前總市值 − 目前持有總成本\n" +
+        "＝ " +
+        formatTwd(p.totalMarketValueTwd, false) +
+        " − " +
+        formatTwd(p.totalOpenCostTwd, false) +
+        " ＝ " +
+        formatTwd(p.totalUnrealizedPnLTwd, true) +
+        "\n未實現報酬率 ＝ 未實現損益 ÷ 目前持有總成本 ＝ " +
+        formatPct(p.portfolioUnrealizedPct, true);
+    } else if (metricKey === "realizedAndDiv") {
+      formulaText =
+        "【已實現損益與股利收入公式】\n" +
+        "單筆賣出已實現損益 ＝ (賣出成交價 × 股數 − 手續費 − 證交稅) − 按賣出前移動平均成本結轉之成本\n" +
+        "累計已實現損益 ＝ " +
+        formatTwd(p.totalRealizedPnLTwd, true) +
+        "\n累計實領現金股利 ＝ " +
+        formatTwd(p.totalCashDividendTwd, true) +
+        "\n合計 ＝ " +
+        formatTwd(p.totalRealizedPnLTwd + p.totalCashDividendTwd, true);
+    } else {
+      formulaText =
+        "【資金加權年化報酬率（XIRR）公式】\n" +
+        "求解年化報酬率 r，使所有實際現金流 C_i（買進為負、賣出與現金股利為正、期末市值視為正現金流）折現總和為 0：\n" +
+        "∑ [ C_i / (1 + r)^((d_i - d_0) / 365) ] = 0\n" +
+        "計算結果：XIRR ＝ " +
+        (p.xirrPct !== null ? formatPct(p.xirrPct, true) : "不適用（需至少跨 1 天且含正負現金流）") +
+        "\n總損益 ＝ 未實現損益 + 已實現損益 + 現金股利 ＝ " +
+        formatTwd(p.totalPnLTwd, true);
+    }
+
+    body.appendChild(el("div", { className: "formula-block", textContent: formulaText }));
+    body.appendChild(buildCashflowTraceTable(p.cashflows));
+    openModal("modal-formula-trace");
+  }
+
+  function openHoldingTraceModal(holding, evalDate) {
+    const body = document.getElementById("trace-modal-body");
+    const title = document.getElementById("modal-trace-title");
+    if (!body || !title) return;
+    clearNode(body);
+
+    title.textContent = holding.symbol + " " + holding.name + " — 公式與來源追溯";
+
+    const formulaText =
+      "【標的報價與來源】\n" +
+      "收盤價：" +
+      holding.closePrice +
+      " 元｜資料日期：" +
+      (holding.priceDate || "尚無雲端報價") +
+      "｜來源：" +
+      holding.priceSource +
+      "\n時效狀態：" +
+      (holding.isStale ? "⚠️ 價格可能過期（" + holding.staleReason + "）" : "✅ 正常（" + holding.staleReason + "）") +
+      "\n\n【移動平均成本與損益驗算】\n" +
+      "目前股數：" +
+      holding.shares +
+      " 股｜持有總成本：" +
+      formatTwd(holding.totalCostTwd, false) +
+      "｜平均單位成本：" +
+      (holding.shares > 0 ? holding.avgCost.toFixed(4) + " 元" : "--") +
+      "\n目前市值 ＝ " +
+      holding.shares +
+      " × " +
+      holding.closePrice +
+      " ＝ " +
+      formatTwd(holding.marketValueTwd, false) +
+      "\n未實現損益 ＝ " +
+      formatTwd(holding.unrealizedPnLTwd, true) +
+      "（" +
+      formatPct(holding.unrealizedPct, true) +
+      "）" +
+      "\n已實現損益 ＝ " +
+      formatTwd(holding.realizedPnLTwd, true) +
+      "｜現金股利 ＝ " +
+      formatTwd(holding.cashDividendTwd, true) +
+      "\n總損益 ＝ " +
+      formatTwd(holding.totalPnLTwd, true) +
+      "\n\n【XIRR 年化報酬率驗算】\n" +
+      "公式：∑ [ C_i / (1 + r)^((d_i - d_0) / 365) ] = 0（評估日：" +
+      evalDate +
+      "）\n" +
+      "XIRR ＝ " +
+      (holding.xirrPct !== null ? formatPct(holding.xirrPct, true) : "尚無法計算年化報酬率");
+
+    body.appendChild(el("div", { className: "formula-block", textContent: formulaText }));
+    body.appendChild(buildCashflowTraceTable(holding.cashflows));
+    openModal("modal-formula-trace");
+  }
+
+  function buildCashflowTraceTable(cashflows) {
+    const sorted = (cashflows || []).slice().sort(function (a, b) {
+      return String(a.date).localeCompare(String(b.date));
+    });
+    if (sorted.length === 0) {
+      return el("p", { className: "muted-note", textContent: "尚無參與計算的現金流紀錄。" });
+    }
+    const d0Ms = Date.parse(sorted[0].date);
+    const tbody = el("tbody");
+    sorted.forEach(function (cf) {
+      const days = Math.round((Date.parse(cf.date) - d0Ms) / 86400000);
+      tbody.appendChild(
+        el("tr", null, [
+          el("td", { textContent: cf.date }),
+          el("td", { className: "num", textContent: days + " 天" }),
+          el("td", { textContent: cf.label }),
+          el("td", {
+            className: "num " + (cf.amount >= 0 ? "val-pos" : "val-neg"),
+            textContent: formatTwd(cf.amount, true)
+          })
+        ])
+      );
+    });
+
+    return el("div", { className: "table-wrap" }, [
+      el("table", { className: "data-table" }, [
+        el("thead", null, [
+          el("tr", null, [
+            el("th", { textContent: "日期 d_i" }),
+            el("th", { className: "num", textContent: "d_i - d_0" }),
+            el("th", { textContent: "交易／估值事件" }),
+            el("th", { className: "num", textContent: "現金流 C_i" })
+          ])
+        ]),
+        tbody
+      ])
+    ]);
+  }
+
+  /* ==================== 匯出、測試假資料與一鍵刪除帳號（N6） ==================== */
+  function downloadBlob(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function csvEscape(val) {
+    const s = val === null || val === undefined ? "" : String(val);
+    if (/[",\n\r]/.test(s)) {
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
+  }
+
+  function exportJsonBackup() {
+    const data = {
+      exportedAt: new Date().toISOString(),
+      app: "WealthNote",
+      baseCurrency: "TWD",
+      accounts: state.accounts,
+      categories: state.categories,
+      transactions: state.transactions,
+      trades: state.trades,
+      assets: state.assets,
+      allocationTargets: state.allocationTargets,
+      snapshots: state.snapshots
+    };
+    downloadBlob(
+      "wealthnote-backup-" + getTaipeiTodayStr() + ".json",
+      JSON.stringify(data, null, 2),
+      "application/json;charset=utf-8"
+    );
+    showToast("已匯出完整 JSON 備份檔");
+  }
+
+  function exportTransactionsCsv() {
+    const model = getDerivedModel();
+    const header = ["日期", "類型", "金額", "幣別", "分類", "帳戶", "轉入帳戶", "備註", "標籤"];
+    const rows = [header.join(",")];
+    state.transactions.forEach(function (tx) {
+      const cat = model.categoriesMap[tx.categoryId];
+      const acc = model.accountsMap[tx.accountId];
+      const toAcc = model.accountsMap[tx.toAccountId];
+      const cur = (acc && acc.currency) || tx.currency || "TWD";
+      rows.push(
+        [
+          tx.dateStr || "",
+          tx.type || "",
+          Engine.fromMinorUnits(tx.amount, cur),
+          cur,
+          cat ? cat.name : "",
+          acc ? acc.name : "",
+          toAcc ? toAcc.name : "",
+          tx.note || "",
+          Array.isArray(tx.tags) ? tx.tags.join(" ") : ""
+        ]
+          .map(csvEscape)
+          .join(",")
+      );
+    });
+    downloadBlob(
+      "wealthnote-transactions-" + getTaipeiTodayStr() + ".csv",
+      "\uFEFF" + rows.join("\r\n"),
+      "text/csv;charset=utf-8"
+    );
+    showToast("已匯出收支記帳 CSV");
+  }
+
+  function exportTradesCsv() {
+    const header = ["日期", "動作", "代號", "名稱", "數量／倍率", "單價", "手續費", "證交稅"];
+    const rows = [header.join(",")];
+    state.trades.forEach(function (tr) {
+      rows.push(
+        [
+          tr.date || "",
+          tr.side || "",
+          tr.symbol || "",
+          tr.name || "",
+          tr.quantity || 0,
+          tr.price || 0,
+          tr.fee || 0,
+          tr.tax || 0
+        ]
+          .map(csvEscape)
+          .join(",")
+      );
+    });
+    downloadBlob(
+      "wealthnote-trades-" + getTaipeiTodayStr() + ".csv",
+      "\uFEFF" + rows.join("\r\n"),
+      "text/csv;charset=utf-8"
+    );
+    showToast("已匯出投資交易 CSV");
+  }
+
+  async function seedDemoFakeData() {
+    if (
+      !window.confirm(
+        "這將載入一組「測試用假資料」（銀行存款、外幣戶、信用卡、0050／2330 投資紀錄與收支假資料），方便展示與驗算。確定要載入嗎？"
+      )
+    ) {
+      return;
+    }
+
+    const today = getTaipeiTodayStr();
+    const curMonth = today.slice(0, 7);
+    const prevMonth = shiftMonthStr(curMonth, -1);
+
+    const demoAccounts = [
+      {
+        id: "acc_demo_salary",
+        name: "台新薪轉活存（測試）",
+        institution: "台新銀行",
+        type: "checking",
+        currency: "TWD",
+        openingBalance: 180000,
+        includeInNetWorth: true,
+        horizon: "short",
+        archived: false
+      },
+      {
+        id: "acc_demo_usd",
+        name: "國泰美金外幣戶（測試）",
+        institution: "國泰世華",
+        type: "fx",
+        currency: "USD",
+        openingBalance: 300000, // US$ 3,000.00 (以分儲存)
+        includeInNetWorth: true,
+        horizon: "mid",
+        archived: false
+      },
+      {
+        id: "acc_demo_card",
+        name: "玉山信用卡（測試）",
+        institution: "玉山銀行",
+        type: "credit_card",
+        currency: "TWD",
+        openingBalance: 6500,
+        includeInNetWorth: true,
+        horizon: "short",
+        archived: false
+      }
+    ];
+
+    const demoAssets = [
+      {
+        id: "ast_demo_ins",
+        name: "六年滿期儲蓄險（測試假資料）",
+        type: "insurance",
+        value: 150000,
+        currency: "TWD",
+        horizon: "long",
+        valuedAt: today
+      }
+    ];
+
+    const demoTxs = [
+      {
+        id: "tx_demo_1",
+        type: "income",
+        amount: 58000,
+        currency: "TWD",
+        accountId: "acc_demo_salary",
+        categoryId: "cat_inc_salary",
+        dateStr: curMonth + "-05",
+        note: "12月薪資入帳（測試）",
+        tags: ["薪資"]
+      },
+      {
+        id: "tx_demo_2",
+        type: "expense",
+        amount: 14500,
+        currency: "TWD",
+        accountId: "acc_demo_salary",
+        categoryId: "cat_exp_housing",
+        dateStr: curMonth + "-06",
+        note: "房租與管理費（測試）",
+        tags: ["固定支出"]
+      },
+      {
+        id: "tx_demo_3",
+        type: "expense",
+        amount: 3200,
+        currency: "TWD",
+        accountId: "acc_demo_card",
+        categoryId: "cat_exp_food",
+        dateStr: curMonth + "-10",
+        note: "聚餐與日常飲食（測試）",
+        tags: ["聚餐"]
+      },
+      {
+        id: "tx_demo_4",
+        type: "expense",
+        amount: 1280,
+        currency: "TWD",
+        accountId: "acc_demo_card",
+        categoryId: "cat_exp_transport",
+        dateStr: curMonth + "-12",
+        note: "TPASS 通勤月票",
+        tags: ["通勤"]
+      },
+      {
+        id: "tx_demo_prev_1",
+        type: "income",
+        amount: 58000,
+        currency: "TWD",
+        accountId: "acc_demo_salary",
+        categoryId: "cat_inc_salary",
+        dateStr: prevMonth + "-05",
+        note: "上月薪資（測試）",
+        tags: []
+      },
+      {
+        id: "tx_demo_prev_2",
+        type: "expense",
+        amount: 21500,
+        currency: "TWD",
+        accountId: "acc_demo_salary",
+        categoryId: "cat_exp_housing",
+        dateStr: prevMonth + "-08",
+        note: "上月生活與房租（測試）",
+        tags: []
+      }
+    ];
+
+    const demoTrades = [
+      {
+        id: "tr_demo_0050_1",
+        symbol: "0050",
+        name: "元大台灣50",
+        assetClass: "etf",
+        market: "TW",
+        side: "buy",
+        quantity: 2000,
+        price: 165,
+        fee: 235,
+        tax: 0,
+        date: "2026-03-16",
+        accountId: "acc_demo_salary"
+      },
+      {
+        id: "tr_demo_0050_div",
+        symbol: "0050",
+        name: "元大台灣50",
+        assetClass: "etf",
+        market: "TW",
+        side: "cashDividend",
+        quantity: 2000,
+        price: 3.0,
+        fee: 10,
+        tax: 0,
+        date: "2026-08-09",
+        accountId: "acc_demo_salary"
+      },
+      {
+        id: "tr_demo_2330_1",
+        symbol: "2330",
+        name: "台積電",
+        assetClass: "stock",
+        market: "TW",
+        side: "buy",
+        quantity: 300,
+        price: 920,
+        fee: 393,
+        tax: 0,
+        date: "2026-05-20",
+        accountId: "acc_demo_salary"
+      },
+      {
+        id: "tr_demo_2330_2",
+        symbol: "2330",
+        name: "台積電",
+        assetClass: "stock",
+        market: "TW",
+        side: "sell",
+        quantity: 100,
+        price: 1050,
+        fee: 149,
+        tax: 315,
+        date: "2026-10-15",
+        accountId: "acc_demo_salary"
+      }
+    ];
+
+    if (state.mode === "local") {
+      state.marketPrices = Object.assign({}, state.marketPrices, {
+        "0050": { name: "元大台灣50", close: 192.5, priceDate: today, source: "TWSE 測試收盤價" },
+        "2330": { name: "台積電", close: 1065, priceDate: today, source: "TWSE 測試收盤價" }
+      });
+      const pastMonths = [-5, -4, -3, -2, -1];
+      pastMonths.forEach(function (mOffset, idx) {
+        const ym = shiftMonthStr(curMonth, mOffset);
+        const snapId = ym.replace("-", "") + "28";
+        if (!state.snapshots.some(function (s) { return s.id === snapId; })) {
+          state.snapshots.push({
+            id: snapId,
+            dateStr: ym + "-28",
+            netWorth: 880000 + idx * 38000,
+            assets: 900000 + idx * 38000,
+            liabilities: 20000
+          });
+        }
+      });
+    }
+
+    for (let i = 0; i < demoAccounts.length; i++) {
+      await saveDoc("accounts", demoAccounts[i].id, demoAccounts[i]);
+    }
+    for (let i = 0; i < demoAssets.length; i++) {
+      await saveDoc("assets", demoAssets[i].id, demoAssets[i]);
+    }
+    for (let i = 0; i < demoTxs.length; i++) {
+      await saveDoc("transactions", demoTxs[i].id, demoTxs[i]);
+    }
+    for (let i = 0; i < demoTrades.length; i++) {
+      await saveDoc("trades", demoTrades[i].id, demoTrades[i]);
+    }
+
+    showToast("已載入測試用假資料！");
+  }
+
+  async function deleteAccountAndAllData() {
+    const confirmWord = window.prompt(
+      "警告：此動作將永久刪除您的帳號與全部雲端／本機財務資料且無法復原！\n若確定刪除，請輸入大寫英文 DELETE："
+    );
+    if (confirmWord !== "DELETE") {
+      if (confirmWord !== null) showToast("輸入未符合 DELETE，已取消刪除");
+      return;
+    }
+
+    if (state.mode === "cloud" && state.db && state.user) {
+      const uid = state.user.uid;
+      const userRef = state.db.collection("users").doc(uid);
+      const cols = [
+        "transactions",
+        "trades",
+        "accounts",
+        "categories",
+        "assets",
+        "allocationTargets",
+        "snapshots"
+      ];
+      for (let i = 0; i < cols.length; i++) {
+        const snap = await userRef.collection(cols[i]).get();
+        for (let j = 0; j < snap.docs.length; j++) {
+          await snap.docs[j].ref.delete();
+        }
+      }
+      await userRef.delete();
+
+      const currentUser = state.auth.currentUser;
+      teardownCloudListeners();
+      if (currentUser) {
+        try {
+          await currentUser.delete();
+        } catch (_) {
+          await state.auth.signOut();
+        }
+      }
+    }
+
+    Object.keys(LOCAL_KEYS).forEach(function (k) {
+      localStorage.removeItem(LOCAL_KEYS[k]);
+    });
+    state.accounts = [];
+    state.transactions = [];
+    state.trades = [];
+    state.assets = [];
+    state.snapshots = [];
+
+    setAuthMode("unauthenticated");
+    showToast("已永久刪除全部個人資料與帳號紀錄");
+  }
+
+  /* ==================== 事件綁定 ==================== */
+  function bindEvents() {
+    window.addEventListener("hashchange", handleRouteChange);
+    window.addEventListener("resize", resizeAllCharts);
+    window.addEventListener("online", function () {
+      state.isOnline = true;
+      updateSyncStatusBadge();
+      showToast("網路已恢復連線，離線紀錄自動同步中");
+    });
+    window.addEventListener("offline", function () {
+      state.isOnline = false;
+      updateSyncStatusBadge();
+      showToast("目前為離線狀態，您仍可正常記帳");
+    });
+
+    // Google 登入（嚴格遵守 PRD N2：只用 Google 帳號登入）
+    document.getElementById("btn-google-login").addEventListener("click", function () {
+      if (!state.firebaseConfigured || !state.auth) {
+        showToast("請先將 Firebase 設定寫入根目錄 firebase-config.js，或使用下方本機離線預覽");
+        return;
+      }
+      const provider = new window.firebase.auth.GoogleAuthProvider();
+      state.auth.signInWithPopup(provider).catch(function (err) {
+        if (err && err.code === "auth/popup-blocked") {
+          state.auth.signInWithRedirect(provider);
+        } else {
+          showToast("Google 登入未完成：" + (err && err.message ? err.message : "請確認授權網域"));
+        }
+      });
+    });
+
+    document.getElementById("btn-local-preview").addEventListener("click", function () {
+      enterLocalPreviewMode(true);
+    });
+
+    document.getElementById("btn-topbar-logout").addEventListener("click", function () {
+      if (state.mode === "cloud" && state.auth) {
+        teardownCloudListeners();
+        state.auth.signOut();
+      } else {
+        localStorage.removeItem(LOCAL_KEYS.previewMode);
+        state.user = null;
+        setAuthMode("unauthenticated");
+      }
+    });
+
+    // 常駐「＋」記帳按鈕與鍵盤快捷鍵
+    document.getElementById("fab-quick-tx").addEventListener("click", function () {
+      openQuickTxModal();
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        ["modal-quick-tx", "modal-account", "modal-asset", "modal-trade", "modal-formula-trace"].forEach(
+          closeModal
+        );
+      }
+    });
+
+    document.querySelectorAll("[data-close-modal]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        closeModal(btn.dataset.closeModal);
+      });
+    });
+
+    // 點擊彈窗背景關閉
+    document.querySelectorAll(".modal-backdrop").forEach(function (backdrop) {
+      backdrop.addEventListener("click", function (e) {
+        if (e.target === backdrop) backdrop.hidden = true;
+      });
+    });
+
+    // 首頁淨值區間切換
+    document.querySelectorAll("[data-nw-range]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.nwRange = btn.dataset.nwRange;
+        document.querySelectorAll("[data-nw-range]").forEach(function (b) {
+          b.classList.toggle("is-active", b === btn);
+        });
+        renderNetWorthChart();
+      });
+    });
+
+    document.getElementById("btn-dismiss-onboarding").addEventListener("click", function () {
+      state.onboardingDismissed = true;
+      localStorage.setItem(LOCAL_KEYS.dismissOnboarding, "1");
+      renderHomeDashboard();
+    });
+
+    // 快速記帳表單類型切換與送出
+    document.querySelectorAll("[data-tx-type]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setQuickTxType(btn.dataset.txType);
+      });
+    });
+
+    document.getElementById("quick-tx-account").addEventListener("change", function (e) {
+      const acc = state.accounts.find(function (a) {
+        return a.id === e.target.value;
+      });
+      const amtEl = document.getElementById("quick-tx-amount");
+      if (amtEl) amtEl.step = acc && acc.currency === "USD" ? "0.01" : "1";
+    });
+
+    document.getElementById("form-quick-tx").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const errEl = document.getElementById("quick-tx-error");
+      errEl.hidden = true;
+
+      const editId = document.getElementById("quick-tx-edit-id").value || null;
+      const accId = document.getElementById("quick-tx-account").value;
+      const toAccId = document.getElementById("quick-tx-to-account").value;
+      const acc = state.accounts.find(function (a) {
+        return a.id === accId;
+      });
+      const currency = (acc && acc.currency) || "TWD";
+      const rawVal = Number(document.getElementById("quick-tx-amount").value);
+      const dateStr = document.getElementById("quick-tx-date").value || getTaipeiTodayStr();
+      const note = document.getElementById("quick-tx-note").value.trim();
+      const tagsRaw = document.getElementById("quick-tx-tags").value.trim();
+      const tags = tagsRaw ? tagsRaw.split(/[\s,，]+/).filter(Boolean) : [];
+
+      if (!accId) {
+        errEl.textContent = "請先選擇帳戶";
+        errEl.hidden = false;
+        return;
+      }
+
+      let finalMinorAmount = 0;
+      if (state.quickTxType === "adjust") {
+        if (!Number.isFinite(rawVal) || rawVal < 0) {
+          errEl.textContent = "請輸入有效的調整後實際餘額（大於或等於 0）";
+          errEl.hidden = false;
+          return;
+        }
+        const model = getDerivedModel();
+        const ab = model.accountBalances.find(function (item) {
+          return item.id === accId;
+        });
+        const currentSigned = ab ? ab.signedMinor : 0;
+        const targetAbsMinor = Engine.toMinorUnits(rawVal, currency);
+        const targetSigned =
+          acc && Engine.isLiabilityAccountType(acc.type) ? -targetAbsMinor : targetAbsMinor;
+        finalMinorAmount = editId ? targetSigned : targetSigned - currentSigned;
+      } else {
+        finalMinorAmount = Engine.toMinorUnits(rawVal, currency);
+        if (!Number.isFinite(rawVal) || finalMinorAmount <= 0) {
+          errEl.textContent = "請輸入大於 0 的金額";
+          errEl.hidden = false;
+          return;
+        }
+      }
+
+      if (state.quickTxType === "transfer") {
+        if (!toAccId || toAccId === accId) {
+          errEl.textContent = "轉帳的轉出與轉入帳戶不能相同";
+          errEl.hidden = false;
+          return;
+        }
+      }
+
+      localStorage.setItem(LOCAL_KEYS.lastAccountId, accId);
+
+      const txDoc = {
+        type: state.quickTxType,
+        amount: Math.round(finalMinorAmount),
+        currency: currency,
+        accountId: accId,
+        toAccountId: state.quickTxType === "transfer" ? toAccId : "",
+        categoryId:
+          state.quickTxType === "expense" || state.quickTxType === "income"
+            ? state.quickTxCategoryId
+            : "",
+        dateStr: dateStr,
+        note: note,
+        tags: tags
+      };
+
+      closeModal("modal-quick-tx");
+      saveDoc("transactions", editId, txDoc).then(function () {
+        showToast(editId ? "已更新記帳紀錄" : "已儲存記帳！");
+      });
+    });
+
+    // 交易列表月份切換與篩選
+    document.getElementById("btn-tx-prev-month").addEventListener("click", function () {
+      state.txMonth = shiftMonthStr(state.txMonth, -1);
+      renderAll();
+    });
+    document.getElementById("btn-tx-next-month").addEventListener("click", function () {
+      state.txMonth = shiftMonthStr(state.txMonth, 1);
+      renderAll();
+    });
+    ["filter-tx-type", "filter-tx-category", "filter-tx-account", "filter-tx-keyword"].forEach(
+      function (id) {
+        const elNode = document.getElementById(id);
+        if (elNode) {
+          elNode.addEventListener("input", function () {
+            renderTransactionsPage(getDerivedModel());
+          });
+        }
+      }
+    );
+
+    // 帳戶管理表單
+    document.getElementById("btn-open-add-account").addEventListener("click", function () {
+      openAccountModal(null);
+    });
+    document.getElementById("chk-show-archived-accounts").addEventListener("change", function (e) {
+      state.showArchivedAccounts = e.target.checked;
+      renderAccountsPage(getDerivedModel());
+    });
+
+    document.getElementById("form-account").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const err = document.getElementById("acc-form-error");
+      err.hidden = true;
+      const editId = document.getElementById("acc-edit-id").value || null;
+      const name = document.getElementById("acc-name").value.trim();
+      const institution = document.getElementById("acc-institution").value.trim();
+      const type = document.getElementById("acc-type").value;
+      const currency = document.getElementById("acc-currency").value;
+      const openVal = Number(document.getElementById("acc-opening-balance").value) || 0;
+      const horizon = document.getElementById("acc-horizon").value;
+      const includeInNetWorth = document.getElementById("acc-include-nw").checked;
+
+      if (!name) {
+        err.textContent = "請輸入帳戶名稱";
+        err.hidden = false;
+        return;
+      }
+
+      closeModal("modal-account");
+      saveDoc("accounts", editId, {
+        name: name,
+        institution: institution,
+        type: type,
+        currency: currency,
+        openingBalance: Engine.toMinorUnits(Math.max(0, openVal), currency),
+        horizon: horizon,
+        includeInNetWorth: includeInNetWorth,
+        archived: false
+      }).then(function () {
+        showToast("已儲存帳戶：" + name);
+      });
+    });
+
+    // 手動估值資產表單
+    document.getElementById("btn-open-add-asset").addEventListener("click", function () {
+      openAssetModal(null);
+    });
+    document.getElementById("form-asset").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const err = document.getElementById("asset-form-error");
+      err.hidden = true;
+      const editId = document.getElementById("asset-edit-id").value || null;
+      const name = document.getElementById("asset-name").value.trim();
+      const type = document.getElementById("asset-type").value;
+      const value = Math.round(Number(document.getElementById("asset-value").value) || 0);
+      const horizon = document.getElementById("asset-horizon").value;
+      const valuedAt = document.getElementById("asset-valued-at").value || getTaipeiTodayStr();
+
+      if (!name || value < 0) {
+        err.textContent = "請填寫資產名稱與有效的估值金額";
+        err.hidden = false;
+        return;
+      }
+
+      closeModal("modal-asset");
+      saveDoc("assets", editId, {
+        name: name,
+        type: type,
+        value: value,
+        currency: "TWD",
+        horizon: horizon,
+        valuedAt: valuedAt
+      }).then(function () {
+        showToast("已儲存手動估值資產");
+      });
+    });
+
+    // 資產配置維度切換與目標比例驗證儲存（F4：不等於 100% 時無法儲存並提示）
+    document.querySelectorAll("[data-alloc-dim]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.allocDimension = btn.dataset.allocDim;
+        document.querySelectorAll("[data-alloc-dim]").forEach(function (b) {
+          b.classList.toggle("is-active", b === btn);
+        });
+        renderAllocationPage(getDerivedModel());
+      });
+    });
+
+    ["target-equity", "target-cash", "target-fx", "target-other"].forEach(function (id) {
+      document.getElementById(id).addEventListener("input", updateAllocationTargetLiveSum);
+    });
+
+    document.getElementById("form-allocation-targets").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const msgEl = document.getElementById("alloc-validation-msg");
+      msgEl.hidden = true;
+
+      const sum = updateAllocationTargetLiveSum();
+      if (sum !== 100) {
+        const diff = sum - 100;
+        msgEl.textContent =
+          "無法儲存：目標配置比例合計必須等於 100%（目前合計為 " +
+          sum +
+          "%，" +
+          (diff > 0 ? "超出 " + diff + "%" : "還差 " + Math.abs(diff) + "%") +
+          "）。";
+        msgEl.hidden = false;
+        return;
+      }
+
+      const payload = {
+        targets: {
+          equity: Math.round(Number(document.getElementById("target-equity").value) || 0),
+          cash: Math.round(Number(document.getElementById("target-cash").value) || 0),
+          fx: Math.round(Number(document.getElementById("target-fx").value) || 0),
+          other: Math.round(Number(document.getElementById("target-other").value) || 0)
+        },
+        driftThreshold: Math.max(
+          1,
+          Math.round(Number(document.getElementById("target-drift-threshold").value) || 5)
+        ),
+        updatedByUser: true
+      };
+
+      saveDoc("allocationTargets", "default", payload).then(function () {
+        showToast("已儲存目標資產配置比例！");
+      });
+    });
+
+    // 投資績效頁面互動
+    document.getElementById("btn-open-add-trade").addEventListener("click", function () {
+      openTradeModal(null);
+    });
+
+    document.querySelectorAll("[data-trade-side]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setTradeSide(btn.dataset.tradeSide);
+      });
+    });
+
+    document.getElementById("trade-symbol").addEventListener("input", function (e) {
+      const sym = e.target.value.trim().toUpperCase();
+      const nameInput = document.getElementById("trade-name");
+      const quote = state.marketPrices[sym];
+      if (!nameInput.value.trim()) {
+        if (quote && quote.name) {
+          nameInput.value = quote.name;
+        } else if (SYMBOL_NAMES[sym]) {
+          nameInput.value = SYMBOL_NAMES[sym];
+        }
+      }
+    });
+
+    document.getElementById("btn-calc-tw-fee").addEventListener("click", function () {
+      const sym = document.getElementById("trade-symbol").value.trim().toUpperCase();
+      const qty = Number(document.getElementById("trade-quantity").value) || 0;
+      const price = Number(document.getElementById("trade-price").value) || 0;
+      if (qty <= 0 || price <= 0) {
+        showToast("請先輸入成交股數與單價後再試算費稅");
+        return;
+      }
+      const gross = qty * price;
+      const fee = Math.max(20, Math.floor(gross * 0.001425));
+      const isEtf = /^00/.test(sym);
+      const tax =
+        state.tradeSide === "sell" ? Math.floor(gross * (isEtf ? 0.001 : 0.003)) : 0;
+      document.getElementById("trade-fee").value = fee;
+      document.getElementById("trade-tax").value = tax;
+      showToast("已帶入預估手續費 " + fee + " 元、證交稅 " + tax + " 元（可依對帳單微調）");
+    });
+
+    document.getElementById("form-trade").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const err = document.getElementById("trade-form-error");
+      err.hidden = true;
+
+      const editId = document.getElementById("trade-edit-id").value || null;
+      const symbol = document.getElementById("trade-symbol").value.trim().toUpperCase();
+      const name =
+        document.getElementById("trade-name").value.trim() || SYMBOL_NAMES[symbol] || symbol;
+      const qty = Number(document.getElementById("trade-quantity").value);
+      const price = Number(document.getElementById("trade-price").value) || 0;
+      const date = document.getElementById("trade-date").value || getTaipeiTodayStr();
+      const accountId = document.getElementById("trade-account").value;
+      const fee = Math.max(0, Math.round(Number(document.getElementById("trade-fee").value) || 0));
+      const tax = Math.max(0, Math.round(Number(document.getElementById("trade-tax").value) || 0));
+
+      if (!symbol) {
+        err.textContent = "請輸入台股或 ETF 代號（例如 0050、2330）";
+        err.hidden = false;
+        return;
+      }
+      if (!Number.isFinite(qty) || qty <= 0) {
+        err.textContent = "請輸入大於 0 的股數或倍率";
+        err.hidden = false;
+        return;
+      }
+      if (
+        (state.tradeSide === "buy" || state.tradeSide === "sell" || state.tradeSide === "cashDividend") &&
+        price <= 0
+      ) {
+        err.textContent = "請輸入大於 0 的成交單價或配息金額";
+        err.hidden = false;
+        return;
+      }
+
+      closeModal("modal-trade");
+      saveDoc("trades", editId, {
+        symbol: symbol,
+        name: name,
+        assetClass: /^00/.test(symbol) ? "etf" : "stock",
+        market: "TW",
+        side: state.tradeSide,
+        quantity: qty,
+        price: state.tradeSide === "split" || state.tradeSide === "stockDividend" ? 0 : price,
+        fee: fee,
+        tax: tax,
+        date: date,
+        accountId: accountId
+      }).then(function () {
+        showToast("已儲存投資交易，績效與 XIRR 已重新計算");
+      });
+    });
+
+    document.getElementById("filter-trade-symbol").addEventListener("change", function () {
+      renderPortfolioPage(getDerivedModel());
+    });
+
+    document.querySelectorAll("[data-trace-metric]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        openPortfolioKpiTraceModal(btn.dataset.traceMetric);
+      });
+    });
+
+    // 設定頁面偏好與匯出／刪除
+    document.getElementById("pref-color-scheme").addEventListener("change", function (e) {
+      state.gainScheme = e.target.value;
+      localStorage.setItem(LOCAL_KEYS.gainScheme, state.gainScheme);
+      applyPreferences();
+    });
+
+    document.getElementById("pref-theme").addEventListener("change", function (e) {
+      state.theme = e.target.value;
+      localStorage.setItem(LOCAL_KEYS.theme, state.theme);
+      applyPreferences();
+      renderAll();
+    });
+
+    document.querySelectorAll("[data-cat-kind]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.manageCatKind = btn.dataset.catKind;
+        document.querySelectorAll("[data-cat-kind]").forEach(function (b) {
+          b.classList.toggle("is-active", b === btn);
+        });
+        renderSettingsPage();
+      });
+    });
+
+    document.getElementById("form-add-category").addEventListener("submit", function (e) {
+      e.preventDefault();
+      const icon = document.getElementById("new-cat-icon").value.trim() || "🏷️";
+      const nameInput = document.getElementById("new-cat-name");
+      const name = nameInput.value.trim();
+      if (!name) return;
+
+      const maxOrder = state.categories
+        .filter(function (c) {
+          return c.kind === state.manageCatKind;
+        })
+        .reduce(function (m, c) {
+          return Math.max(m, Number(c.order) || 0);
+        }, 0);
+
+      nameInput.value = "";
+      saveDoc("categories", null, {
+        name: name,
+        kind: state.manageCatKind,
+        icon: icon,
+        order: maxOrder + 1,
+        archived: false
+      }).then(function () {
+        showToast("已新增分類：" + name);
+      });
+    });
+
+    document.getElementById("btn-export-json").addEventListener("click", exportJsonBackup);
+    document.getElementById("btn-export-tx-csv").addEventListener("click", exportTransactionsCsv);
+    document.getElementById("btn-export-trades-csv").addEventListener("click", exportTradesCsv);
+    document.getElementById("btn-seed-demo-data").addEventListener("click", seedDemoFakeData);
+    document.getElementById("btn-delete-all-data").addEventListener("click", deleteAccountAndAllData);
+  }
+
+  /* ==================== PWA Service Worker 註冊 ==================== */
+  function registerPwaServiceWorker() {
+    if ("serviceWorker" in navigator && window.location.protocol.indexOf("http") === 0) {
+      navigator.serviceWorker.register("./sw.js").catch(function () {});
+    }
+  }
+
+  /* ==================== 啟動應用程式 ==================== */
+  function boot() {
+    applyPreferences();
+    initFooterOfficialUrl();
+    bindEvents();
+    registerPwaServiceWorker();
+    initFirebase();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();

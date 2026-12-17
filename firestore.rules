@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function validTx() {
+      let d = request.resource.data;
+      return d.amount is int
+        && (d.type == 'adjust' || d.amount > 0)
+        && d.type in ['expense', 'income', 'transfer', 'adjust']
+        && d.date is timestamp;
+    }
+
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+
+      // 交易：寫入時驗證整數金額、合法類型與時間戳
+      match /transactions/{txId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validTx();
+      }
+
+      // 其他子集合：只允許白名單內的集合
+      match /{col}/{docId} {
+        allow read, write: if isOwner(uid)
+          && col in [
+            'accounts',
+            'categories',
+            'trades',
+            'assets',
+            'allocationTargets',
+            'budgets',
+            'goals',
+            'snapshots'
+          ];
+      }
+    }
+
+    // 市場收盤價：登入者唯讀，僅允許 GitHub Actions 透過 Admin SDK 寫入
+    match /marketPrices/{symbol} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    // 外幣匯率：登入者唯讀，僅允許 GitHub Actions 透過 Admin SDK 寫入
+    match /fxRates/{pair} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+  }
+}

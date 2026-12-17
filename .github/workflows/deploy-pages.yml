@@ -1,0 +1,71 @@
+name: Deploy WealthNote Static App to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & Run Portfolio Verification Suite
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Verify 10 Investment & XIRR Cases
+        run: node tests/verify-portfolio.mjs
+
+      - name: Prepare Clean Public Static Directory
+        env:
+          FB_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FB_AUTH_DOMAIN: ${{ vars.FIREBASE_AUTH_DOMAIN }}
+          FB_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          FB_STORAGE_BUCKET: ${{ vars.FIREBASE_STORAGE_BUCKET }}
+          FB_MESSAGING_SENDER_ID: ${{ vars.FIREBASE_MESSAGING_SENDER_ID }}
+          FB_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          FB_APP_CHECK_KEY: ${{ vars.FIREBASE_APP_CHECK_SITE_KEY }}
+        run: |
+          mkdir -p _site
+          cp index.html style.css portfolio-engine.js app.js firebase-config.js manifest.webmanifest sw.js icon.svg _site/
+          if [ -n "$FB_API_KEY" ] && [ -n "$FB_PROJECT_ID" ]; then
+            cat <<EOF > _site/firebase-config.js
+          window.firebaseConfig = {
+            apiKey: "${FB_API_KEY}",
+            authDomain: "${FB_AUTH_DOMAIN}",
+            projectId: "${FB_PROJECT_ID}",
+            storageBucket: "${FB_STORAGE_BUCKET}",
+            messagingSenderId: "${FB_MESSAGING_SENDER_ID}",
+            appId: "${FB_APP_ID}"
+          };
+          window.firebaseAppCheckSiteKey = "${FB_APP_CHECK_KEY}";
+          EOF
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Static Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

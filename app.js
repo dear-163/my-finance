@@ -73,6 +73,9 @@
     "2881": "富邦金",
     "2882": "國泰金",
     "2412": "中華電",
+    "MU": "美光 Micron",
+    "NVDA": "NVIDIA",
+    "AAPL": "Apple",
     "BTC": "比特幣 Bitcoin",
     "ETH": "以太幣 Ethereum",
     "SOL": "Solana"
@@ -206,6 +209,7 @@
     const cur = currency || "TWD";
     if (state.privacyMask) {
       if (cur === "USD") return "US$ •••••";
+      if (cur === "EUR") return "€ •••••";
       if (cur === "JPY") return "¥ •••••";
       return "NT$ •••••";
     }
@@ -216,6 +220,13 @@
         maximumFractionDigits: 2
       });
       return (major < 0 ? "-US$ " : "US$ ") + absStr;
+    }
+    if (cur === "EUR") {
+      const absStr = Math.abs(major).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+      return (major < 0 ? "-€ " : "€ ") + absStr;
     }
     if (cur === "JPY") {
       return (major < 0 ? "-¥ " : "¥ ") + Math.abs(Math.round(major)).toLocaleString("zh-TW");
@@ -1043,7 +1054,7 @@
       state.transactions,
       state.fxRates
     );
-    const portfolio = Engine.computePortfolio(state.trades, state.marketPrices, todayStr);
+    const portfolio = Engine.computePortfolio(state.trades, state.marketPrices, todayStr, state.fxRates);
     const allocation = Engine.computeAssetAllocation(
       accountBalances,
       state.assets,
@@ -3021,7 +3032,20 @@
 
     if (state.route === "/projection") {
       renderProjectionChart(proj);
+      renderInstallmentCalculator();
     }
+  }
+
+  function renderInstallmentCalculator() {
+    const pEl = document.getElementById("inst-principal");
+    const mEl = document.getElementById("inst-months");
+    const rEl = document.getElementById("inst-rate");
+    if (!pEl || !mEl || !rEl) return;
+
+    const res = Engine.computeInstallmentPlan(pEl.value, mEl.value, rEl.value);
+    document.getElementById("inst-monthly-val").textContent = formatTwd(res.monthlyPayment, false);
+    document.getElementById("inst-total-val").textContent = formatTwd(res.totalPayment, false);
+    document.getElementById("inst-interest-val").textContent = formatTwd(res.totalInterest, false);
   }
 
   function renderProjectionChart(proj) {
@@ -3444,15 +3468,16 @@
     if (fxEl) {
       const usd = state.fxRates.USD_TWD || Engine.DEFAULT_FX_RATES.USD_TWD;
       const jpy = state.fxRates.JPY_TWD || Engine.DEFAULT_FX_RATES.JPY_TWD;
+      const eur = state.fxRates.EUR_TWD || Engine.DEFAULT_FX_RATES.EUR_TWD;
       fxEl.textContent =
         "USD/TWD = " +
         usd.rate +
-        "（日期：" +
-        (usd.rateDate || "--") +
-        "）｜JPY/TWD = " +
+        "｜JPY/TWD = " +
         jpy.rate +
-        "（日期：" +
-        (jpy.rateDate || "--") +
+        "｜EUR/TWD = " +
+        eur.rate +
+        "（更新日期：" +
+        (usd.rateDate || "--") +
         "）";
     }
 
@@ -4007,7 +4032,7 @@
     const selectedAcc = state.accounts.find(function (a) {
       return accSel && a.id === accSel.value;
     });
-    amtEl.step = selectedAcc && selectedAcc.currency === "USD" ? "0.01" : "1";
+    amtEl.step = selectedAcc && (selectedAcc.currency === "USD" || selectedAcc.currency === "EUR") ? "0.01" : "1";
 
     openModal("modal-quick-tx");
     // 設計原則 2：打開後游標直接在金額欄
@@ -4388,6 +4413,18 @@
     document.getElementById("trade-asset-class").value = editTrade
       ? editTrade.assetClass || "auto"
       : "auto";
+    const marketEl = document.getElementById("trade-market");
+    if (marketEl) {
+      marketEl.value = editTrade
+        ? editTrade.market === "US" || editTrade.currency === "USD"
+          ? "US"
+          : "TW"
+        : "TW";
+      const priceLabel = document.getElementById("trade-price-label");
+      if (priceLabel) {
+        priceLabel.textContent = marketEl.value === "US" ? "成交單價（USD）" : "成交單價（TWD）";
+      }
+    }
     document.getElementById("trade-quantity").value = editTrade ? editTrade.quantity : "";
     document.getElementById("trade-price").value = editTrade ? editTrade.price || "" : "";
     document.getElementById("trade-date").value = editTrade
@@ -4910,6 +4947,94 @@
     showToast("已載入測試用假資料！");
   }
 
+  async function seedReportTestData() {
+    if (
+      !window.confirm(
+        "這將載入「期末報告指定測試資料」（12/1 薪資、7 筆支出、2330 / 0050 / MU 持股、1,850 美元 / 250,000 日圓 / 5,000 歐元），確定要載入嗎？"
+      )
+    ) {
+      return;
+    }
+
+    const repAccounts = [
+      {
+        id: "acc_rep_twd",
+        name: "台幣活存主帳戶",
+        institution: "台新銀行",
+        type: "checking",
+        currency: "TWD",
+        openingBalance: 100000,
+        includeInNetWorth: true,
+        horizon: "short",
+        archived: false
+      },
+      {
+        id: "acc_rep_usd",
+        name: "外幣美元帳戶",
+        institution: "國泰世華",
+        type: "fx",
+        currency: "USD",
+        openingBalance: 185000,
+        includeInNetWorth: true,
+        horizon: "mid",
+        archived: false
+      },
+      {
+        id: "acc_rep_jpy",
+        name: "外幣日圓帳戶",
+        institution: "玉山銀行",
+        type: "fx",
+        currency: "JPY",
+        openingBalance: 250000,
+        includeInNetWorth: true,
+        horizon: "mid",
+        archived: false
+      },
+      {
+        id: "acc_rep_eur",
+        name: "外幣歐元帳戶",
+        institution: "中信銀行",
+        type: "fx",
+        currency: "EUR",
+        openingBalance: 500000,
+        includeInNetWorth: true,
+        horizon: "mid",
+        archived: false
+      }
+    ];
+
+    const repTxs = [
+      { id: "tx_rep_1", type: "income", amount: 65600, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_inc_salary", date: "2026-12-01T09:00:00+08:00", note: "12/1 薪資" },
+      { id: "tx_rep_2", type: "expense", amount: 1350, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_exp_food", date: "2026-12-03T19:00:00+08:00", note: "12/3 聚餐" },
+      { id: "tx_rep_3", type: "expense", amount: 1080, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_exp_transport", date: "2026-12-05T10:00:00+08:00", note: "12/5 交通" },
+      { id: "tx_rep_4", type: "expense", amount: 560, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_exp_food", date: "2026-12-06T18:30:00+08:00", note: "12/6 晚餐" },
+      { id: "tx_rep_5", type: "expense", amount: 680, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_exp_daily", date: "2026-12-08T15:00:00+08:00", note: "12/8 衣服" },
+      { id: "tx_rep_6", type: "expense", amount: 5000, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_exp_fun", date: "2026-12-10T20:00:00+08:00", note: "12/10 卡拉 OK" },
+      { id: "tx_rep_7", type: "expense", amount: 2960, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_exp_other", date: "2026-12-12T14:00:00+08:00", note: "12/12 聖誕禮物" },
+      { id: "tx_rep_8", type: "expense", amount: 12000, currency: "TWD", accountId: "acc_rep_twd", categoryId: "cat_exp_housing", date: "2026-12-15T10:00:00+08:00", note: "12/15 房租" }
+    ];
+
+    const repTrades = [
+      { id: "tr_rep_2330", symbol: "2330", name: "台積電", assetClass: "stock", market: "TW", currency: "TWD", side: "buy", quantity: 10, price: 2150, fee: 0, tax: 0, date: "2026-11-26", accountId: "acc_rep_twd" },
+      { id: "tr_rep_0050_1", symbol: "0050", name: "元大台灣50", assetClass: "etf", market: "TW", currency: "TWD", side: "buy", quantity: 650, price: 93, fee: 0, tax: 0, date: "2026-11-06", accountId: "acc_rep_twd" },
+      { id: "tr_rep_0050_2", symbol: "0050", name: "元大台灣50", assetClass: "etf", market: "TW", currency: "TWD", side: "buy", quantity: 175, price: 86, fee: 0, tax: 0, date: "2026-12-15", accountId: "acc_rep_twd" },
+      { id: "tr_rep_mu_1", symbol: "MU", name: "美光 Micron", assetClass: "stock", market: "US", currency: "USD", side: "buy", quantity: 70, price: 770, fee: 0, tax: 0, date: "2026-07-29", accountId: "acc_rep_usd" },
+      { id: "tr_rep_mu_2", symbol: "MU", name: "美光 Micron", assetClass: "stock", market: "US", currency: "USD", side: "buy", quantity: 50, price: 660, fee: 0, tax: 0, date: "2026-11-05", accountId: "acc_rep_usd" }
+    ];
+
+    for (let i = 0; i < repAccounts.length; i++) {
+      await saveDoc("accounts", repAccounts[i].id, repAccounts[i]);
+    }
+    for (let i = 0; i < repTxs.length; i++) {
+      await saveDoc("transactions", repTxs[i].id, repTxs[i]);
+    }
+    for (let i = 0; i < repTrades.length; i++) {
+      await saveDoc("trades", repTrades[i].id, repTrades[i]);
+    }
+
+    showToast("已載入期末報告全部測試資料（含 2330 / 0050 / MU 與三外幣）！");
+  }
+
   async function deleteAccountAndAllData() {
     const confirmWord = window.prompt(
       "警告：此動作將永久刪除您的帳號與全部雲端／本機財務資料且無法復原！\n若確定刪除，請輸入大寫英文 DELETE："
@@ -5075,7 +5200,7 @@
         return a.id === e.target.value;
       });
       const amtEl = document.getElementById("quick-tx-amount");
-      if (amtEl) amtEl.step = acc && acc.currency === "USD" ? "0.01" : "1";
+      if (amtEl) amtEl.step = acc && (acc.currency === "USD" || acc.currency === "EUR") ? "0.01" : "1";
     });
 
     document.getElementById("form-quick-tx").addEventListener("submit", function (e) {
@@ -5330,6 +5455,16 @@
       });
     });
 
+    const marketEl = document.getElementById("trade-market");
+    if (marketEl) {
+      marketEl.addEventListener("change", function () {
+        const priceLabel = document.getElementById("trade-price-label");
+        if (priceLabel) {
+          priceLabel.textContent = marketEl.value === "US" ? "成交單價（USD）" : "成交單價（TWD）";
+        }
+      });
+    }
+
     document.getElementById("trade-symbol").addEventListener("input", function (e) {
       const sym = e.target.value.trim().toUpperCase();
       const nameInput = document.getElementById("trade-name");
@@ -5340,6 +5475,11 @@
         } else if (SYMBOL_NAMES[sym]) {
           nameInput.value = SYMBOL_NAMES[sym];
         }
+      }
+      if (marketEl && /^(MU|NVDA|AAPL|TSLA|MSFT|GOOGL|AMZN|QQQ|VOO|SPY)$/.test(sym)) {
+        marketEl.value = "US";
+        const priceLabel = document.getElementById("trade-price-label");
+        if (priceLabel) priceLabel.textContent = "成交單價（USD）";
       }
     });
 
@@ -5408,12 +5548,17 @@
           ? "etf"
           : "stock";
 
+      const selectedMarket = marketEl ? marketEl.value : "TW";
+      const tradeMarket = inferredClass === "crypto" ? "CRYPTO" : selectedMarket;
+      const tradeCurrency = tradeMarket === "US" || tradeMarket === "CRYPTO" ? "USD" : "TWD";
+
       closeModal("modal-trade");
       saveDoc("trades", editId, {
         symbol: symbol,
         name: name,
         assetClass: inferredClass,
-        market: inferredClass === "crypto" ? "CRYPTO" : "TW",
+        market: tradeMarket,
+        currency: tradeCurrency,
         side: state.tradeSide,
         quantity: qty,
         price: state.tradeSide === "split" || state.tradeSide === "stockDividend" ? 0 : price,
@@ -5494,6 +5639,10 @@
     document.getElementById("btn-export-tx-csv").addEventListener("click", exportTransactionsCsv);
     document.getElementById("btn-export-trades-csv").addEventListener("click", exportTradesCsv);
     document.getElementById("btn-seed-demo-data").addEventListener("click", seedDemoFakeData);
+    const seedReportBtn = document.getElementById("btn-seed-report-data");
+    if (seedReportBtn) {
+      seedReportBtn.addEventListener("click", seedReportTestData);
+    }
     document.getElementById("btn-delete-all-data").addEventListener("click", deleteAccountAndAllData);
 
     // 預算、週期收支、目標、風險健檢與未來試算事件綁定
@@ -5615,6 +5764,12 @@
         });
       }
     );
+    ["inst-principal", "inst-months", "inst-rate"].forEach(function (id) {
+      const elNode = document.getElementById(id);
+      if (elNode) {
+        elNode.addEventListener("input", renderInstallmentCalculator);
+      }
+    });
 
     // 隱私遮罩模式切換
     document.getElementById("btn-privacy-toggle").addEventListener("click", function () {
@@ -5763,6 +5918,13 @@
         if (fxJson && fxJson.rates && fxJson.rates.JPY > 0) {
           state.fxRates.JPY_TWD = {
             rate: Math.round((1 / fxJson.rates.JPY) * 100000) / 100000,
+            rateDate: today,
+            source: "ExchangeRate OpenAPI"
+          };
+        }
+        if (fxJson && fxJson.rates && fxJson.rates.EUR > 0) {
+          state.fxRates.EUR_TWD = {
+            rate: Math.round((1 / fxJson.rates.EUR) * 10000) / 10000,
             rateDate: today,
             source: "ExchangeRate OpenAPI"
           };

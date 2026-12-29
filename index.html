@@ -615,6 +615,7 @@
               <button id="btn-export-trades-csv" type="button" class="btn btn-secondary">匯出投資交易紀錄（CSV）</button>
               <hr class="divider">
               <button id="btn-seed-demo-data" type="button" class="btn btn-ghost">載入測試用假資料（供課堂展示與驗算）</button>
+              <button id="btn-seed-report-data" type="button" class="btn btn-primary">載入期末報告測試資料（含台美股／三外幣）</button>
               <button id="btn-delete-all-data" type="button" class="btn btn-danger">一鍵刪除帳號及全部雲端／本機資料</button>
             </div>
           </div>
@@ -908,10 +909,52 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card section-gap">
           <h2 class="card-title">未來淨資產實質購買力推估曲線</h2>
           <div id="chart-projection" class="chart-box" role="img" aria-label="未來財務三情境試算折線圖"></div>
           <p class="disclaimer-note">此為依您輸入假設的試算，不是預測，也不保證報酬。</p>
+        </div>
+
+        <!-- 分期與貸款還款試算 -->
+        <div id="installment-calc-card" class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">分期與貸款還款試算</h2>
+              <p class="muted-note">輸入消費或貸款總額、分期期數與年利率（0% 即無息分期），試算每月應繳與總利息</p>
+            </div>
+          </div>
+          <div class="two-col-grid">
+            <div class="form-stack">
+              <div class="form-row-2">
+                <div class="form-field">
+                  <label for="inst-principal" class="form-label">分期／貸款金額（TWD）</label>
+                  <input id="inst-principal" type="number" min="0" step="1000" value="100000" class="form-input">
+                </div>
+                <div class="form-field">
+                  <label for="inst-months" class="form-label">分期期數（月）</label>
+                  <input id="inst-months" type="number" min="1" max="360" step="1" value="12" class="form-input">
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="inst-rate" class="form-label">年利率（%，信用卡 0 利率請填 0）</label>
+                <input id="inst-rate" type="number" min="0" max="50" step="0.1" value="0" class="form-input">
+              </div>
+            </div>
+            <div class="monthly-tri">
+              <div class="mini-stat">
+                <span class="mini-stat-label">每期應繳金額</span>
+                <strong id="inst-monthly-val" class="mini-stat-val">NT$ 8,333</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">總還款金額</span>
+                <strong id="inst-total-val" class="mini-stat-val">NT$ 100,000</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">總利息支出</span>
+                <strong id="inst-interest-val" class="mini-stat-val">NT$ 0</strong>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1177,6 +1220,7 @@
               <option value="TWD">TWD 新台幣（整數元）</option>
               <option value="USD">USD 美元（精確至分）</option>
               <option value="JPY">JPY 日圓（整數円）</option>
+              <option value="EUR">EUR 歐元（精確至分）</option>
             </select>
           </div>
         </div>
@@ -1325,6 +1369,9 @@
               <option value="2330">台積電</option>
               <option value="2317">鴻海</option>
               <option value="2454">聯發科</option>
+              <option value="MU">美光 Micron（美股 USD）</option>
+              <option value="NVDA">NVIDIA（美股 USD）</option>
+              <option value="AAPL">Apple（美股 USD）</option>
               <option value="BTC">比特幣 Bitcoin（Crypto）</option>
               <option value="ETH">以太幣 Ethereum（Crypto）</option>
               <option value="SOL">Solana（Crypto）</option>
@@ -1336,15 +1383,24 @@
           </div>
         </div>
 
-        <div class="form-field">
-          <label for="trade-asset-class" class="form-label">標的資產分類（影響資產配置歸類）</label>
-          <select id="trade-asset-class" class="form-select">
-            <option value="auto">自動判斷（00xxxB → 債券、BTC/ETH → 加密貨幣）</option>
-            <option value="stock">台股／股票</option>
-            <option value="etf">股票型 ETF</option>
-            <option value="bond">債券／債券 ETF（Bond）</option>
-            <option value="crypto">加密貨幣（Crypto）</option>
-          </select>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="trade-asset-class" class="form-label">標的資產分類（影響資產配置歸類）</label>
+            <select id="trade-asset-class" class="form-select">
+              <option value="auto">自動判斷（00xxxB → 債券、BTC/ETH → 加密貨幣）</option>
+              <option value="stock">股票（台股／美股）</option>
+              <option value="etf">股票型 ETF</option>
+              <option value="bond">債券／債券 ETF（Bond）</option>
+              <option value="crypto">加密貨幣（Crypto）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="trade-market" class="form-label">市場與計價幣別</label>
+            <select id="trade-market" class="form-select">
+              <option value="TW">台股／新台幣（TWD）</option>
+              <option value="US">美股／美元（USD）</option>
+            </select>
+          </div>
         </div>
 
         <div class="form-row-2">

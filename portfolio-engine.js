@@ -19,7 +19,8 @@
   const CURRENCY_SCALE = Object.freeze({
     TWD: 1,
     JPY: 1,
-    USD: 100
+    USD: 100,
+    EUR: 100
   });
 
   const LIABILITY_ACCOUNT_TYPES = Object.freeze([
@@ -31,7 +32,8 @@
 
   const DEFAULT_FX_RATES = Object.freeze({
     USD_TWD: { rate: 32.5, rateDate: "預設參考匯率", source: "系統預設" },
-    JPY_TWD: { rate: 0.215, rateDate: "預設參考匯率", source: "系統預設" }
+    JPY_TWD: { rate: 0.215, rateDate: "預設參考匯率", source: "系統預設" },
+    EUR_TWD: { rate: 34.5, rateDate: "預設參考匯率", source: "系統預設" }
   });
 
   function isLiabilityAccountType(type) {
@@ -386,9 +388,11 @@
   /**
    * 計算投資組合與個別標的績效（F5：移動平均成本法 + XIRR + 報價日期檢核）
    */
-  function computePortfolio(trades, marketPricesMap, todayStr) {
+  function computePortfolio(trades, marketPricesMap, todayStr, fxRatesMap) {
     const evalDate = todayStr || new Date().toISOString().slice(0, 10);
     const sidePriority = { buy: 1, stockDividend: 2, split: 3, sell: 4, cashDividend: 5 };
+    const usdFxObj = (fxRatesMap && fxRatesMap.USD_TWD) || DEFAULT_FX_RATES.USD_TWD;
+    const usdTwdRate = usdFxObj && Number(usdFxObj.rate) > 0 ? Number(usdFxObj.rate) : 32.5;
 
     const sortedTrades = (trades || []).slice().sort(function (a, b) {
       const da = (a.date || "").slice(0, 10);
@@ -412,6 +416,7 @@
           symbol: symbol,
           name: tr.name || symbol,
           assetClass: inferAssetClass(symbol, tr.assetClass),
+          currency: tr.currency === "USD" || tr.market === "US" ? "USD" : "TWD",
           shares: 0,
           totalCostTwd: 0,
           totalInvestedOutflowTwd: 0,
@@ -426,16 +431,19 @@
 
       const h = bySymbol[symbol];
       if (tr.name) h.name = tr.name;
+      if (tr.currency === "USD" || tr.market === "US") h.currency = "USD";
       if (tr.date && tr.date > h.lastTradeDate) h.lastTradeDate = tr.date;
 
       const qty = Number(tr.quantity) || 0;
       const price = Number(tr.price) || 0;
-      const fee = Math.max(0, Math.round(Number(tr.fee) || 0));
-      const tax = Math.max(0, Math.round(Number(tr.tax) || 0));
+      const isUsd = h.currency === "USD";
+      const fxMult = isUsd ? usdTwdRate : 1;
+      const fee = Math.max(0, Math.round((Number(tr.fee) || 0) * fxMult));
+      const tax = Math.max(0, Math.round((Number(tr.tax) || 0) * fxMult));
       const dateStr = (tr.date || evalDate).slice(0, 10);
 
       if (tr.side === "buy" && qty > 0) {
-        const gross = Math.round(qty * price);
+        const gross = Math.round(qty * price * fxMult);
         const outflow = gross + fee + tax;
         h.shares = roundShares(h.shares + qty);
         h.totalCostTwd += outflow;
@@ -446,14 +454,24 @@
           date: dateStr,
           amount: -outflow,
           symbol: symbol,
-          label: "買進 " + symbol + " " + qty + " 股 @ " + price + "（含費稅 " + (fee + tax) + "）"
+          label:
+            "買進 " +
+            symbol +
+            " " +
+            qty +
+            " 股 @ " +
+            price +
+            (isUsd ? " USD" : "") +
+            "（含費稅 " +
+            (fee + tax) +
+            "）"
         };
         h.cashflows.push(cf);
         portfolioCashflows.push(cf);
         h.tradeLogs.push({ trade: tr, cashflow: -outflow, postShares: h.shares, postCost: h.totalCostTwd });
       } else if (tr.side === "sell" && qty > 0) {
         const sellQty = Math.min(qty, h.shares > 0 ? h.shares : qty);
-        const gross = Math.round(sellQty * price);
+        const gross = Math.round(sellQty * price * fxMult);
         const netProceeds = gross - fee - tax;
         let costOfSold = 0;
         if (h.shares > 0) {
@@ -497,7 +515,7 @@
         });
       } else if (tr.side === "cashDividend") {
         const factor = qty > 0 ? qty : 1;
-        const grossDiv = Math.round(factor * price);
+        const grossDiv = Math.round(factor * price * fxMult);
         const netDiv = grossDiv - fee - tax;
         h.cashDividendTwd += netDiv;
 
@@ -550,7 +568,9 @@
           staleCount += 1;
         }
 
-        const marketValueTwd = h.shares > 0 ? Math.round(h.shares * closePrice) : 0;
+        const isUsd = h.currency === "USD";
+        const fxMult = isUsd ? usdTwdRate : 1;
+        const marketValueTwd = h.shares > 0 ? Math.round(h.shares * closePrice * fxMult) : 0;
         const avgCost = h.shares > 0 ? h.totalCostTwd / h.shares : 0;
         const unrealizedPnLTwd = h.shares > 0 ? marketValueTwd - h.totalCostTwd : 0;
         const unrealizedPct = h.totalCostTwd > 0 ? (unrealizedPnLTwd / h.totalCostTwd) * 100 : 0;
@@ -1509,6 +1529,35 @@
     };
   }
 
+  /**
+   * 本息均攤分期／貸款試算（回傳整數新台幣）
+   */
+  function computeInstallmentPlan(principal, months, annualRatePct) {
+    const p = Math.max(0, Math.round(Number(principal) || 0));
+    const n = Math.max(1, Math.min(360, Math.round(Number(months) || 12)));
+    const rate = Math.max(0, Number(annualRatePct) || 0);
+    if (p === 0) {
+      return { principal: 0, months: n, annualRatePct: rate, monthlyPayment: 0, totalPayment: 0, totalInterest: 0 };
+    }
+    if (rate === 0) {
+      const monthly = Math.round(p / n);
+      return { principal: p, months: n, annualRatePct: 0, monthlyPayment: monthly, totalPayment: p, totalInterest: 0 };
+    }
+    const r = rate / 100 / 12;
+    const factor = Math.pow(1 + r, n);
+    const monthlyExact = (p * r * factor) / (factor - 1);
+    const monthly = Math.round(monthlyExact);
+    const total = monthly * n;
+    return {
+      principal: p,
+      months: n,
+      annualRatePct: rate,
+      monthlyPayment: monthly,
+      totalPayment: total,
+      totalInterest: Math.max(0, total - p)
+    };
+  }
+
   return {
     CURRENCY_SCALE: CURRENCY_SCALE,
     DEFAULT_FX_RATES: DEFAULT_FX_RATES,
@@ -1522,6 +1571,7 @@
     computeMonthlyReport: computeMonthlyReport,
     computeXirr: computeXirr,
     computePortfolio: computePortfolio,
+    computeInstallmentPlan: computeInstallmentPlan,
     computeAssetAllocation: computeAssetAllocation,
     computeBudgetStatus: computeBudgetStatus,
     computeGoalProgress: computeGoalProgress,

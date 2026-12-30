@@ -61,6 +61,14 @@
           <span class="nav-icon" aria-hidden="true">📡</span>
           <span>即時行情</span>
         </a>
+        <a href="#/optimization" class="nav-item" data-route="/optimization">
+          <span class="nav-icon" aria-hidden="true">🧮</span>
+          <span>組合最佳化</span>
+        </a>
+        <a href="#/tax-dividend" class="nav-item" data-route="/tax-dividend">
+          <span class="nav-icon" aria-hidden="true">💰</span>
+          <span>股息與稅務</span>
+        </a>
         <a href="#/budget" class="nav-item" data-route="/budget">
           <span class="nav-icon" aria-hidden="true">💳</span>
           <span>預算與週期</span>
@@ -1103,6 +1111,187 @@
             <span class="kpi-label">ATR(14) ／ RSI(14)</span>
             <strong id="market-risk-atr-rsi" class="kpi-num">--</strong>
             <span id="market-risk-ma-state" class="kpi-sub">MA20 / MA60 狀態</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 12. 組合最佳化 (#/optimization) ==================== -->
+      <section id="view-optimization" class="view-page" aria-labelledby="opt-page-title" hidden>
+        <div class="page-header">
+          <div>
+            <h1 id="opt-page-title" class="page-title">投資組合相關性矩陣與效率前緣（Markowitz MPT）</h1>
+            <p class="page-sub">依目前持股歷史日報酬計算 Pearson 相關係數矩陣，並模擬 500 組權重繪製效率前緣與最佳夏普配置</p>
+          </div>
+          <div class="header-actions">
+            <label class="inline-field">
+              <span>樣本區間</span>
+              <select id="opt-lookback-select" class="input-sm">
+                <option value="90">近 90 天</option>
+                <option value="180" selected>近 180 天</option>
+              </select>
+            </label>
+            <label class="inline-field">
+              <span>無風險利率 (%)</span>
+              <input id="opt-rf-input" type="number" class="input-sm" value="1.5" step="0.1" min="0" max="10" style="width:76px;">
+            </label>
+            <button id="btn-opt-run" type="button" class="btn btn-primary">重新分析</button>
+          </div>
+        </div>
+
+        <div id="opt-status-banner" class="card section-gap" style="padding:12px 16px;">
+          <span id="opt-status-text" class="muted">點擊「重新分析」或切換至此頁時將自動抓取持股歷史日線並計算…</span>
+        </div>
+
+        <div class="kpi-row-4 section-gap">
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">目前組合預期年化報酬</span>
+            <strong id="opt-cur-ret" class="kpi-num">--</strong>
+            <span class="kpi-sub">依現有市值權重計算</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">目前組合年化波動度</span>
+            <strong id="opt-cur-vol" class="kpi-num">--</strong>
+            <span class="kpi-sub">含資產間共變異數分散效果</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">目前夏普比率（Sharpe）</span>
+            <strong id="opt-cur-sharpe" class="kpi-num">--</strong>
+            <span class="kpi-sub">每承擔 1% 風險的超額報酬</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">最佳配置夏普比率（Max Sharpe）</span>
+            <strong id="opt-best-sharpe" class="kpi-num val-pos">--</strong>
+            <span id="opt-best-sub" class="kpi-sub">500 組蒙地卡羅權重最佳解</span>
+          </div>
+        </div>
+
+        <div class="section-gap" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;">
+          <div class="card">
+            <div class="card-head">
+              <h2>Markowitz 效率前緣散佈圖</h2>
+              <span class="muted">500 組隨機權重配置</span>
+            </div>
+            <div id="chart-opt-frontier" class="chart-box" role="img" aria-label="Markowitz 效率前緣散佈圖"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2>持股日報酬相關係數矩陣</h2>
+              <span class="muted">Pearson 相關係數（-1 至 +1）</span>
+            </div>
+            <div id="chart-opt-corr" class="chart-box" role="img" aria-label="持股報酬相關係數熱力圖"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>目前配置 vs 最佳夏普配置建議</h2>
+            <span class="muted">共同交易日對齊後之年化風險報酬比較</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>標的</th>
+                  <th>目前市值</th>
+                  <th>目前權重</th>
+                  <th>最佳化建議權重</th>
+                  <th>權重差異</th>
+                  <th>單檔年化報酬 ／ 波動度</th>
+                </tr>
+              </thead>
+              <tbody id="opt-weights-tbody">
+                <tr><td colspan="6" class="muted">尚無資料</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 13. 股息與稅務試算 (#/tax-dividend) ==================== -->
+      <section id="view-tax-dividend" class="view-page" aria-labelledby="taxdiv-page-title" hidden>
+        <div class="page-header">
+          <div>
+            <h1 id="taxdiv-page-title" class="page-title">預估股息現金流與台美股稅務試算</h1>
+            <p class="page-sub">依現有台美股持股推算未來 12 個月配息日曆，並試算綜所稅雙軌制（8.5% 抵減 vs 28% 分離）、2.11% 二代健保與美股 30% 預扣稅</p>
+          </div>
+          <div class="header-actions">
+            <label class="inline-field">
+              <span>個人綜所稅率</span>
+              <select id="taxdiv-rate-select" class="input-sm">
+                <option value="0.05">5%</option>
+                <option value="0.12" selected>12%</option>
+                <option value="0.20">20%</option>
+                <option value="0.30">30%</option>
+                <option value="0.40">40%</option>
+              </select>
+            </label>
+            <button id="btn-taxdiv-recalc" type="button" class="btn btn-primary">重新試算</button>
+          </div>
+        </div>
+
+        <div class="kpi-row-4 section-gap">
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">預估全年稅前總股息</span>
+            <strong id="taxdiv-gross-total" class="kpi-num">--</strong>
+            <span id="taxdiv-gross-sub" class="kpi-sub">台股 + 美股合計</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">二代健保（2.11%）＋ 美股預扣（30%）</span>
+            <strong id="taxdiv-fees-total" class="kpi-num val-neg">--</strong>
+            <span id="taxdiv-fees-sub" class="kpi-sub">單筆台股達 20,000 元計收</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">台股股利最佳報稅方案</span>
+            <strong id="taxdiv-best-plan" class="kpi-num val-pos">--</strong>
+            <span id="taxdiv-best-sub" class="kpi-sub">合併抵減 vs 分離課稅</span>
+          </div>
+          <div class="card kpi-card-compact">
+            <span class="kpi-label">預估全年稅後實領淨股息</span>
+            <strong id="taxdiv-net-total" class="kpi-num">--</strong>
+            <span id="taxdiv-net-sub" class="kpi-sub">月均被動現金流</span>
+          </div>
+        </div>
+
+        <div class="section-gap" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;">
+          <div class="card">
+            <div class="card-head">
+              <h2>未來 12 個月預估股息月曆（稅後）</h2>
+              <span class="muted">台股 / 美股分月現金流</span>
+            </div>
+            <div id="chart-tax-div-monthly" class="chart-box" role="img" aria-label="未來12個月預估股息現金流長條圖"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2>台灣股利所得稅雙軌試算比較</h2>
+              <span id="taxdiv-plan-badge" class="badge">--</span>
+            </div>
+            <div id="taxdiv-comparison-box" style="display:flex;flex-direction:column;gap:12px;padding-top:4px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>各持股預估配息與稅費明細（可微調殖利率）</h2>
+            <span class="muted">調整預估殖利率 (%) 後將即時重算所有圖表與稅額</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>標的</th>
+                  <th>市場</th>
+                  <th>股數</th>
+                  <th>目前市值</th>
+                  <th>預估殖利率 (%)</th>
+                  <th>配息頻率</th>
+                  <th>預估年股息（稅前）</th>
+                  <th>單筆金額 ／ 健保與預扣說明</th>
+                </tr>
+              </thead>
+              <tbody id="taxdiv-tbody">
+                <tr><td colspan="8" class="muted">尚無持股</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>

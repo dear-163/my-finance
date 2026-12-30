@@ -153,7 +153,22 @@
     // ECharts 實例快取
     charts: {},
     snapshotTimer: null,
-    recurringProcessing: false
+    recurringProcessing: false,
+
+    // 組合最佳化（Markowitz MPT）狀態
+    optState: {
+      lookbackDays: 180,
+      rfPct: 1.5,
+      loading: false,
+      historyCache: {},
+      result: null
+    },
+
+    // 股息與稅務試算狀態
+    taxDivState: {
+      taxRate: 0.12,
+      yieldOverrides: {}
+    }
   };
 
   /* ==================== 工具函式（嚴格防範 XSS，不使用 innerHTML 插入資料） ==================== */
@@ -1011,6 +1026,8 @@
     "/insights",
     "/projection",
     "/market",
+    "/optimization",
+    "/tax-dividend",
     "/settings"
   ]);
 
@@ -1043,6 +1060,8 @@
       "/insights": "view-insights",
       "/projection": "view-projection",
       "/market": "view-market",
+      "/optimization": "view-optimization",
+      "/tax-dividend": "view-tax-dividend",
       "/settings": "view-settings"
     };
 
@@ -1057,7 +1076,11 @@
       loadMarketMonitor(state.marketMonitor.symbol, state.marketMonitor.interval);
     }
 
-    const moreRoutes = ["/settings", "/budget", "/goals", "/insights", "/projection"];
+    if (route === "/optimization" && !state.optState.result && !state.optState.loading) {
+      loadAndRenderOptimization(false);
+    }
+
+    const moreRoutes = ["/settings", "/budget", "/goals", "/insights", "/projection", "/optimization", "/tax-dividend"];
     document.querySelectorAll(".nav-item").forEach(function (a) {
       a.classList.toggle("is-active", a.dataset.route === route);
     });
@@ -1123,6 +1146,10 @@
     renderGoalsPage(model);
     renderInsightsPage(model);
     renderProjectionPage(model);
+    renderTaxDividendPage(model);
+    if (state.route === "/optimization" && state.optState.result) {
+      renderOptimizationResult(state.optState.result);
+    }
     renderSettingsPage(model);
   }
 
@@ -6290,6 +6317,732 @@
     }
   }
 
+  /* ==================== 12. 組合最佳化（Markowitz MPT & 相關性矩陣） ==================== */
+  async function fetchOptDailySeries(symbol, lookbackDays) {
+    const sym = String(symbol || "").trim().toUpperCase();
+    const cacheKey = sym + "_" + lookbackDays;
+    if (state.optState.historyCache[cacheKey]) {
+      return state.optState.historyCache[cacheKey];
+    }
+    const isTw = /^\d{4,6}[A-Z]?$/.test(sym);
+    const dataset = isTw ? "TaiwanStockPrice" : "USStockPrice";
+    const startDate = shiftDateStr(getTaipeiTodayStr(), -(lookbackDays + 20));
+    const url =
+      "https://api.finmindtrade.com/api/v4/data?dataset=" +
+      dataset +
+      "&data_id=" +
+      encodeURIComponent(sym) +
+      "&start_date=" +
+      startDate;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    const rows = Array.isArray(json && json.data) ? json.data : [];
+    const map = {};
+    rows.forEach(function (r) {
+      const d = String(r.date || "").slice(0, 10);
+      const close = Number(isTw ? r.close : r.Close);
+      if (d && close > 0) map[d] = close;
+    });
+    if (Object.keys(map).length > 10) {
+      state.optState.historyCache[cacheKey] = map;
+    }
+    return map;
+  }
+
+  async function loadAndRenderOptimization(forceRefetch) {
+    const statusEl = document.getElementById("opt-status-text");
+    const lookbackSel = document.getElementById("opt-lookback-select");
+    const rfInput = document.getElementById("opt-rf-input");
+    const lookbackDays = lookbackSel ? Number(lookbackSel.value) || 180 : 180;
+    const rfPct = rfInput ? Number(rfInput.value) || 1.5 : 1.5;
+    state.optState.lookbackDays = lookbackDays;
+    state.optState.rfPct = rfPct;
+
+    const model = getDerivedModel();
+    const holdings = (model.portfolio && model.portfolio.openHoldings) || [];
+    if (holdings.length < 2) {
+      if (statusEl) {
+        statusEl.textContent = "至少需要 2 檔以上持股才能進行多資產相關性與效率前緣最佳化分析。";
+      }
+      return;
+    }
+
+    if (forceRefetch) {
+      state.optState.historyCache = {};
+    }
+    state.optState.loading = true;
+    if (statusEl) {
+      statusEl.textContent = "正在抓取 " + holdings.length + " 檔持股近 " + lookbackDays + " 天歷史日線並進行 500 次效率前緣模擬…";
+    }
+
+    try {
+      const seriesList = await Promise.all(
+        holdings.map(function (h) {
+          return fetchOptDailySeries(h.symbol, lookbackDays).then(function (map) {
+            return { holding: h, map: map };
+          });
+        })
+      );
+
+      // 對齊共同交易日（或取至少 2 檔都有資料的日期交集）
+      const validSeries = seriesList.filter(function (s) {
+        return Object.keys(s.map).length >= 15;
+      });
+      if (validSeries.length < 2) {
+        if (statusEl) statusEl.textContent = "歷史日線資料不足（需至少 2 檔各有 15 個交易日以上）。";
+        state.optState.loading = false;
+        return;
+      }
+
+      let commonDates = Object.keys(validSeries[0].map).sort();
+      for (let i = 1; i < validSeries.length; i++) {
+        const m = validSeries[i].map;
+        commonDates = commonDates.filter(function (d) {
+          return m[d] > 0;
+        });
+      }
+      if (commonDates.length < 12) {
+        if (statusEl) statusEl.textContent = "台美股共同交易日交集不足（僅 " + commonDates.length + " 日），請改選近 180 天。";
+        state.optState.loading = false;
+        return;
+      }
+
+      const n = validSeries.length;
+      const returnsMatrix = validSeries.map(function (s) {
+        const rets = [];
+        for (let k = 1; k < commonDates.length; k++) {
+          const prev = s.map[commonDates[k - 1]];
+          const curr = s.map[commonDates[k]];
+          rets.push(Math.log(curr / prev));
+        }
+        return rets;
+      });
+
+      const T = returnsMatrix[0].length;
+      const meanAnn = returnsMatrix.map(function (rets) {
+        const avg = rets.reduce(function (a, b) { return a + b; }, 0) / T;
+        return avg * 252;
+      });
+
+      const covAnn = Array.from({ length: n }, function () { return new Array(n).fill(0); });
+      const corrMat = Array.from({ length: n }, function () { return new Array(n).fill(0); });
+      const stdAnn = new Array(n).fill(0);
+
+      for (let i = 0; i < n; i++) {
+        const mi = meanAnn[i] / 252;
+        for (let j = i; j < n; j++) {
+          const mj = meanAnn[j] / 252;
+          let sum = 0;
+          for (let t = 0; t < T; t++) {
+            sum += (returnsMatrix[i][t] - mi) * (returnsMatrix[j][t] - mj);
+          }
+          const c = (sum / Math.max(1, T - 1)) * 252;
+          covAnn[i][j] = c;
+          covAnn[j][i] = c;
+        }
+        stdAnn[i] = Math.sqrt(Math.max(0, covAnn[i][i]));
+      }
+
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          const denom = stdAnn[i] * stdAnn[j];
+          corrMat[i][j] = denom > 0 ? covAnn[i][j] / denom : i === j ? 1 : 0;
+        }
+      }
+
+      function evalPortfolio(weights) {
+        let ret = 0;
+        let varSum = 0;
+        for (let i = 0; i < n; i++) {
+          ret += weights[i] * meanAnn[i];
+          for (let j = 0; j < n; j++) {
+            varSum += weights[i] * weights[j] * covAnn[i][j];
+          }
+        }
+        const vol = Math.sqrt(Math.max(0, varSum));
+        const rf = rfPct / 100;
+        const sharpe = vol > 0 ? (ret - rf) / vol : 0;
+        return { weights: weights, retPct: ret * 100, volPct: vol * 100, sharpe: sharpe };
+      }
+
+      const totalMv = validSeries.reduce(function (acc, s) {
+        return acc + Math.max(0, Number(s.holding.marketValueTwd) || 0);
+      }, 0);
+      const curWeights = validSeries.map(function (s) {
+        return totalMv > 0 ? Math.max(0, Number(s.holding.marketValueTwd) || 0) / totalMv : 1 / n;
+      });
+      const currentPt = evalPortfolio(curWeights);
+
+      const cloud = [];
+      let bestSharpePt = null;
+      let minVolPt = null;
+
+      // 確定性 PRNG 讓同組資料重算結果穩定
+      let seed = 4219;
+      function nextRand() {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+      }
+
+      for (let sim = 0; sim < 500; sim++) {
+        const raw = [];
+        let sSum = 0;
+        for (let i = 0; i < n; i++) {
+          const r = -Math.log(Math.max(1e-6, nextRand()));
+          raw.push(r);
+          sSum += r;
+        }
+        const w = raw.map(function (x) { return x / sSum; });
+        const pt = evalPortfolio(w);
+        cloud.push(pt);
+        if (!bestSharpePt || pt.sharpe > bestSharpePt.sharpe) bestSharpePt = pt;
+        if (!minVolPt || pt.volPct < minVolPt.volPct) minVolPt = pt;
+      }
+
+      const result = {
+        symbols: validSeries.map(function (s) { return s.holding.symbol; }),
+        holdings: validSeries.map(function (s) { return s.holding; }),
+        commonDays: commonDates.length,
+        lookbackDays: lookbackDays,
+        rfPct: rfPct,
+        meanAnnPct: meanAnn.map(function (x) { return x * 100; }),
+        stdAnnPct: stdAnn.map(function (x) { return x * 100; }),
+        corrMat: corrMat,
+        currentPt: currentPt,
+        bestSharpePt: bestSharpePt,
+        minVolPt: minVolPt,
+        cloud: cloud
+      };
+
+      state.optState.result = result;
+      if (statusEl) {
+        statusEl.textContent =
+          "已完成分析：對齊台美股共同交易日 " +
+          commonDates.length +
+          " 天（近 " +
+          lookbackDays +
+          " 曆日），模擬 500 組權重配置。";
+      }
+      renderOptimizationResult(result);
+    } catch (err) {
+      if (statusEl) {
+        statusEl.textContent = "歷史日線抓取失敗：" + (err && err.message ? err.message : "請確認網路連線");
+      }
+    } finally {
+      state.optState.loading = false;
+    }
+  }
+
+  function renderOptimizationResult(res) {
+    if (!res) return;
+    const setTxt = function (id, txt, cls) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = txt;
+      if (cls) el.className = cls;
+    };
+
+    setTxt(
+      "opt-cur-ret",
+      formatPct(res.currentPt.retPct, true),
+      "kpi-num " + (res.currentPt.retPct >= 0 ? "val-pos" : "val-neg")
+    );
+    setTxt("opt-cur-vol", res.currentPt.volPct.toFixed(1) + "%");
+    setTxt("opt-cur-sharpe", res.currentPt.sharpe.toFixed(2));
+    setTxt("opt-best-sharpe", res.bestSharpePt.sharpe.toFixed(2), "kpi-num val-pos");
+    setTxt(
+      "opt-best-sub",
+      "最佳報酬 " +
+        formatPct(res.bestSharpePt.retPct, true) +
+        " ／ 波動 " +
+        res.bestSharpePt.volPct.toFixed(1) +
+        "%"
+    );
+
+    // 1. 效率前緣散佈圖
+    const frontierChart = getOrCreateChart("chart-opt-frontier");
+    if (frontierChart) {
+      const textColor = getChartTextColor();
+      frontierChart.setOption({
+        tooltip: {
+          trigger: "item",
+          formatter: function (p) {
+            const d = p.data;
+            return (
+              p.seriesName +
+              "<br/>年化波動度：" +
+              Number(d[0]).toFixed(1) +
+              "%<br/>預期年化報酬：" +
+              Number(d[1]).toFixed(1) +
+              "%"
+            );
+          }
+        },
+        legend: { top: 4, textStyle: { color: textColor } },
+        grid: { left: 16, right: 20, top: 40, bottom: 28, containLabel: true },
+        xAxis: {
+          type: "value",
+          name: "年化波動度 (%)",
+          nameLocation: "middle",
+          nameGap: 22,
+          axisLabel: { color: textColor },
+          splitLine: { lineStyle: { opacity: 0.15 } }
+        },
+        yAxis: {
+          type: "value",
+          name: "年化報酬 (%)",
+          axisLabel: { color: textColor },
+          splitLine: { lineStyle: { opacity: 0.15 } }
+        },
+        series: [
+          {
+            name: "500 組模擬組合",
+            type: "scatter",
+            symbolSize: 6,
+            itemStyle: { color: "rgba(100,116,139,0.45)" },
+            data: res.cloud.map(function (pt) {
+              return [Number(pt.volPct.toFixed(2)), Number(pt.retPct.toFixed(2))];
+            })
+          },
+          {
+            name: "目前持倉",
+            type: "scatter",
+            symbolSize: 16,
+            itemStyle: { color: "#dc2626" },
+            data: [[Number(res.currentPt.volPct.toFixed(2)), Number(res.currentPt.retPct.toFixed(2))]]
+          },
+          {
+            name: "Max Sharpe 最佳解",
+            type: "scatter",
+            symbol: "diamond",
+            symbolSize: 16,
+            itemStyle: { color: "#059669" },
+            data: [[Number(res.bestSharpePt.volPct.toFixed(2)), Number(res.bestSharpePt.retPct.toFixed(2))]]
+          },
+          {
+            name: "Min Variance 最小波動",
+            type: "scatter",
+            symbol: "triangle",
+            symbolSize: 14,
+            itemStyle: { color: "#2563eb" },
+            data: [[Number(res.minVolPt.volPct.toFixed(2)), Number(res.minVolPt.retPct.toFixed(2))]]
+          }
+        ]
+      });
+    }
+
+    // 2. 相關係數矩陣熱力圖
+    const corrChart = getOrCreateChart("chart-opt-corr");
+    if (corrChart) {
+      const textColor = getChartTextColor();
+      const heatData = [];
+      for (let i = 0; i < res.symbols.length; i++) {
+        for (let j = 0; j < res.symbols.length; j++) {
+          heatData.push([j, i, Number(res.corrMat[i][j].toFixed(2))]);
+        }
+      }
+      corrChart.setOption({
+        tooltip: {
+          position: "top",
+          formatter: function (p) {
+            return (
+              res.symbols[p.data[1]] +
+              " vs " +
+              res.symbols[p.data[0]] +
+              "：相關係數 " +
+              p.data[2]
+            );
+          }
+        },
+        grid: { left: 48, right: 20, top: 20, bottom: 44, containLabel: true },
+        xAxis: { type: "category", data: res.symbols, axisLabel: { color: textColor } },
+        yAxis: { type: "category", data: res.symbols, axisLabel: { color: textColor } },
+        visualMap: {
+          min: -1,
+          max: 1,
+          calculable: false,
+          orient: "horizontal",
+          left: "center",
+          bottom: 0,
+          textStyle: { color: textColor },
+          inRange: { color: ["#2563eb", "#f8fafc", "#dc2626"] }
+        },
+        series: [
+          {
+            name: "相關係數",
+            type: "heatmap",
+            data: heatData,
+            label: { show: true, color: "#0f172a" }
+          }
+        ]
+      });
+    }
+
+    // 3. 權重建議比較表
+    const tbody = document.getElementById("opt-weights-tbody");
+    if (tbody) {
+      clearNode(tbody);
+      res.holdings.forEach(function (h, idx) {
+        const curW = res.currentPt.weights[idx] * 100;
+        const bestW = res.bestSharpePt.weights[idx] * 100;
+        const diff = bestW - curW;
+
+        const tr = document.createElement("tr");
+        const tdSym = document.createElement("td");
+        tdSym.textContent = h.symbol + (h.name ? " " + h.name : "");
+        const tdMv = document.createElement("td");
+        tdMv.textContent = formatTwd(h.marketValueTwd, false);
+        const tdCur = document.createElement("td");
+        tdCur.textContent = curW.toFixed(1) + "%";
+        const tdBest = document.createElement("td");
+        tdBest.textContent = bestW.toFixed(1) + "%";
+        const tdDiff = document.createElement("td");
+        tdDiff.className = diff >= 1 ? "val-pos" : diff <= -1 ? "val-neg" : "";
+        tdDiff.textContent =
+          (diff >= 0 ? "+" : "") +
+          diff.toFixed(1) +
+          "%" +
+          (diff >= 3 ? "（建議增持）" : diff <= -3 ? "（建議減碼分散）" : "（接近最佳）");
+        const tdStat = document.createElement("td");
+        tdStat.textContent =
+          formatPct(res.meanAnnPct[idx], true) + " ／ " + res.stdAnnPct[idx].toFixed(1) + "%";
+
+        tr.appendChild(tdSym);
+        tr.appendChild(tdMv);
+        tr.appendChild(tdCur);
+        tr.appendChild(tdBest);
+        tr.appendChild(tdDiff);
+        tr.appendChild(tdStat);
+        tbody.appendChild(tr);
+      });
+    }
+  }
+
+  /* ==================== 13. 預估股息現金流與台美股稅務試算 ==================== */
+  function getDefaultDividendProfile(symbol, market) {
+    const sym = String(symbol || "").toUpperCase();
+    const presets = {
+      "2330": { yieldPct: 1.6, months: [3, 6, 9, 12], freqLabel: "季配（3/6/9/12月）" },
+      "0050": { yieldPct: 3.2, months: [1, 7], freqLabel: "半年配（1/7月）" },
+      "0056": { yieldPct: 6.5, months: [1, 4, 7, 10], freqLabel: "季配（1/4/7/10月）" },
+      "00878": { yieldPct: 6.8, months: [2, 5, 8, 11], freqLabel: "季配（2/5/8/11月）" },
+      "MU": { yieldPct: 0.5, months: [1, 4, 7, 10], freqLabel: "季配（1/4/7/10月）" },
+      "AAPL": { yieldPct: 0.5, months: [2, 5, 8, 11], freqLabel: "季配（2/5/8/11月）" }
+    };
+    if (presets[sym]) return presets[sym];
+    if (market === "US") {
+      return { yieldPct: 1.5, months: [3, 6, 9, 12], freqLabel: "季配（3/6/9/12月）" };
+    }
+    return { yieldPct: 3.5, months: [8], freqLabel: "年配（8月）" };
+  }
+
+  function renderTaxDividendPage(passedModel) {
+    const model = passedModel || getDerivedModel();
+    const holdings = (model.portfolio && model.portfolio.openHoldings) || [];
+    const rateSel = document.getElementById("taxdiv-rate-select");
+    if (rateSel) {
+      state.taxDivState.taxRate = Number(rateSel.value) || 0.12;
+    }
+    const taxRate = state.taxDivState.taxRate;
+
+    const monthlyTwGross = new Array(12).fill(0);
+    const monthlyUsNet = new Array(12).fill(0);
+    let twGrossTotal = 0;
+    let usGrossTotal = 0;
+    let nhiTotal = 0;
+    let usWithholdTotal = 0;
+
+    const detailRows = holdings.map(function (h) {
+      const isUs = h.market === "US" || /^[A-Z]{1,6}$/.test(String(h.symbol || "").toUpperCase());
+      const prof = getDefaultDividendProfile(h.symbol, isUs ? "US" : "TW");
+      const override = state.taxDivState.yieldOverrides[h.symbol];
+      const yieldPct = typeof override === "number" && override >= 0 ? override : prof.yieldPct;
+      const mvTwd = Math.max(0, Number(h.marketValueTwd) || 0);
+      const annualGross = Math.round(mvTwd * (yieldPct / 100));
+      const perPayout = prof.months.length > 0 ? Math.round(annualGross / prof.months.length) : annualGross;
+
+      let nhiFee = 0;
+      let usWithhold = 0;
+      let note = "";
+
+      if (isUs) {
+        usGrossTotal += annualGross;
+        usWithhold = Math.round(annualGross * 0.30);
+        usWithholdTotal += usWithhold;
+        const perNet = Math.round(perPayout * 0.70);
+        prof.months.forEach(function (m) {
+          monthlyUsNet[m - 1] += perNet;
+        });
+        note = "單次約 " + formatTwd(perPayout, false) + "｜美股預扣 30%（-" + formatTwd(usWithhold, false) + "/年）";
+      } else {
+        twGrossTotal += annualGross;
+        if (perPayout >= 20000) {
+          nhiFee = Math.round(perPayout * 0.0211) * prof.months.length;
+          nhiTotal += nhiFee;
+          note = "單次 " + formatTwd(perPayout, false) + " ≥ 2萬，扣 2.11% 二代健保 -" + formatTwd(nhiFee, false) + "/年";
+        } else {
+          note = "單次 " + formatTwd(perPayout, false) + " ＜ 2萬，免扣二代健保";
+        }
+        prof.months.forEach(function (m) {
+          monthlyTwGross[m - 1] += perPayout;
+        });
+      }
+
+      return {
+        holding: h,
+        isUs: isUs,
+        yieldPct: yieldPct,
+        freqLabel: prof.freqLabel,
+        annualGross: annualGross,
+        note: note
+      };
+    });
+
+    // 台灣股利所得稅雙軌比較
+    const credit85 = Math.min(Math.round(twGrossTotal * 0.085), 80000);
+    const planATax = Math.round(twGrossTotal * taxRate) - credit85; // 負數代表可退稅/抵減其他所得
+    const planBTax = Math.round(twGrossTotal * 0.28);
+    const bestIsA = planATax <= planBTax;
+    const bestTax = bestIsA ? planATax : planBTax;
+    const savedTax = Math.abs(planATax - planBTax);
+
+    const totalGross = twGrossTotal + usGrossTotal;
+    const totalNet = totalGross - nhiTotal - usWithholdTotal - bestTax;
+
+    const setTxt = function (id, txt) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    };
+
+    setTxt("taxdiv-gross-total", formatTwd(totalGross, false));
+    setTxt(
+      "taxdiv-gross-sub",
+      "台股 " + formatTwd(twGrossTotal, false) + " ＋ 美股 " + formatTwd(usGrossTotal, false)
+    );
+    setTxt("taxdiv-fees-total", formatTwd(-(nhiTotal + usWithholdTotal), true));
+    setTxt(
+      "taxdiv-fees-sub",
+      "二代健保 " + formatTwd(nhiTotal, false) + " ＋ 美股預扣 " + formatTwd(usWithholdTotal, false)
+    );
+    setTxt("taxdiv-best-plan", bestIsA ? "合併計稅（8.5% 抵減）" : "分離課稅（28%）");
+    setTxt(
+      "taxdiv-best-sub",
+      "較另一方案省稅 " + formatTwd(savedTax, false) + "（台股稅負 " + formatTwd(bestTax, true) + "）"
+    );
+    setTxt("taxdiv-net-total", formatTwd(totalNet, false));
+    setTxt("taxdiv-net-sub", "平均每月實領約 " + formatTwd(Math.round(totalNet / 12), false));
+
+    const badge = document.getElementById("taxdiv-plan-badge");
+    if (badge) {
+      badge.textContent = bestIsA ? "推薦：方案 A 合併計稅" : "推薦：方案 B 28% 分離課稅";
+      badge.className = "badge is-pos";
+    }
+
+    // 雙軌比較卡內容
+    const cmpBox = document.getElementById("taxdiv-comparison-box");
+    if (cmpBox) {
+      clearNode(cmpBox);
+      const makeTrackCard = function (title, formula, taxAmt, recommended) {
+        const div = document.createElement("div");
+        div.style.cssText =
+          "padding:12px 14px;border-radius:10px;border:1px solid " +
+          (recommended ? "#059669" : "rgba(148,163,184,0.35)") +
+          ";background:" +
+          (recommended ? "rgba(16,185,129,0.08)" : "transparent") +
+          ";";
+        const h3 = document.createElement("div");
+        h3.style.cssText = "font-weight:700;margin-bottom:4px;display:flex;justify-content:space-between;";
+        const s1 = document.createElement("span");
+        s1.textContent = title + (recommended ? "（最佳方案）" : "");
+        const s2 = document.createElement("span");
+        s2.className = taxAmt <= 0 ? "val-pos" : "val-neg";
+        s2.textContent = taxAmt < 0 ? "可抵減/退稅 " + formatTwd(Math.abs(taxAmt), false) : "應納 " + formatTwd(taxAmt, false);
+        h3.appendChild(s1);
+        h3.appendChild(s2);
+        const p = document.createElement("div");
+        p.className = "muted";
+        p.style.fontSize = "13px";
+        p.textContent = formula;
+        div.appendChild(h3);
+        div.appendChild(p);
+        return div;
+      };
+
+      cmpBox.appendChild(
+        makeTrackCard(
+          "方案 A：合併計稅（適用稅率 " + Math.round(taxRate * 100) + "%）",
+          "計算：" +
+            formatTwd(twGrossTotal, false) +
+            " × " +
+            Math.round(taxRate * 100) +
+            "% − 8.5% 抵減（" +
+            formatTwd(credit85, false) +
+            "，上限 8 萬）",
+          planATax,
+          bestIsA
+        )
+      );
+      cmpBox.appendChild(
+        makeTrackCard(
+          "方案 B：28% 分離課稅",
+          "計算：" + formatTwd(twGrossTotal, false) + " × 28%（不計入綜所稅累進級距）",
+          planBTax,
+          !bestIsA
+        )
+      );
+
+      const noteDiv = document.createElement("div");
+      noteDiv.className = "muted";
+      noteDiv.style.fontSize = "13px";
+      noteDiv.textContent =
+        "備註：二代健保補充保費採「單筆台股股利 ≥ NT$20,000」全額課徵 2.11%；美股配息依非稅務居民預扣 30%，海外所得未達 100 萬免計入基本所得額。";
+      cmpBox.appendChild(noteDiv);
+    }
+
+    // 12 個月堆疊長條圖
+    const chart = getOrCreateChart("chart-tax-div-monthly");
+    if (chart) {
+      const textColor = getChartTextColor();
+      chart.setOption({
+        tooltip: {
+          trigger: "axis",
+          axisPointer: { type: "shadow" },
+          valueFormatter: function (v) { return formatTwd(v, false); }
+        },
+        legend: { top: 4, textStyle: { color: textColor } },
+        grid: { left: 16, right: 16, top: 36, bottom: 24, containLabel: true },
+        xAxis: {
+          type: "category",
+          data: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
+          axisLabel: { color: textColor }
+        },
+        yAxis: {
+          type: "value",
+          axisLabel: {
+            color: textColor,
+            formatter: function (v) { return state.privacyMask ? "•••" : v; }
+          },
+          splitLine: { lineStyle: { opacity: 0.16 } }
+        },
+        series: [
+          {
+            name: "台股預估股息",
+            type: "bar",
+            stack: "div",
+            barMaxWidth: 26,
+            itemStyle: { color: "#0f766e" },
+            data: monthlyTwGross
+          },
+          {
+            name: "美股稅後股息（70%）",
+            type: "bar",
+            stack: "div",
+            barMaxWidth: 26,
+            itemStyle: { color: "#2563eb", borderRadius: [6, 6, 0, 0] },
+            data: monthlyUsNet
+          }
+        ]
+      });
+    }
+
+    // 明細表
+    const tbody = document.getElementById("taxdiv-tbody");
+    if (tbody) {
+      clearNode(tbody);
+      if (detailRows.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 8;
+        td.className = "muted";
+        td.textContent = "尚無持股資料";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      detailRows.forEach(function (row) {
+        const h = row.holding;
+        const tr = document.createElement("tr");
+
+        const tdSym = document.createElement("td");
+        tdSym.textContent = h.symbol + (h.name ? " " + h.name : "");
+        const tdMkt = document.createElement("td");
+        tdMkt.textContent = row.isUs ? "美股" : "台股";
+        const tdQty = document.createElement("td");
+        tdQty.textContent = Number(h.shares != null ? h.shares : h.qty || 0).toLocaleString("zh-TW");
+        const tdMv = document.createElement("td");
+        tdMv.textContent = formatTwd(h.marketValueTwd, false);
+
+        const tdYield = document.createElement("td");
+        const inp = document.createElement("input");
+        inp.type = "number";
+        inp.step = "0.1";
+        inp.min = "0";
+        inp.max = "30";
+        inp.value = String(row.yieldPct);
+        inp.className = "input-sm";
+        inp.style.width = "72px";
+        inp.addEventListener("change", function () {
+          const val = Math.max(0, Math.min(30, Number(inp.value) || 0));
+          state.taxDivState.yieldOverrides[h.symbol] = val;
+          renderTaxDividendPage();
+        });
+        tdYield.appendChild(inp);
+
+        const tdFreq = document.createElement("td");
+        tdFreq.textContent = row.freqLabel;
+        const tdAnnual = document.createElement("td");
+        tdAnnual.textContent = formatTwd(row.annualGross, false);
+        const tdNote = document.createElement("td");
+        tdNote.textContent = row.note;
+
+        tr.appendChild(tdSym);
+        tr.appendChild(tdMkt);
+        tr.appendChild(tdQty);
+        tr.appendChild(tdMv);
+        tr.appendChild(tdYield);
+        tr.appendChild(tdFreq);
+        tr.appendChild(tdAnnual);
+        tr.appendChild(tdNote);
+        tbody.appendChild(tr);
+      });
+    }
+  }
+
+  function bindOptimizationAndTaxDividendEvents() {
+    const optBtn = document.getElementById("btn-opt-run");
+    if (optBtn) {
+      optBtn.addEventListener("click", function () {
+        loadAndRenderOptimization(true);
+      });
+    }
+    const lookbackSel = document.getElementById("opt-lookback-select");
+    if (lookbackSel) {
+      lookbackSel.addEventListener("change", function () {
+        loadAndRenderOptimization(false);
+      });
+    }
+    const rfInput = document.getElementById("opt-rf-input");
+    if (rfInput) {
+      rfInput.addEventListener("change", function () {
+        loadAndRenderOptimization(false);
+      });
+    }
+    const taxRateSel = document.getElementById("taxdiv-rate-select");
+    if (taxRateSel) {
+      taxRateSel.addEventListener("change", function () {
+        renderTaxDividendPage();
+      });
+    }
+    const taxBtn = document.getElementById("btn-taxdiv-recalc");
+    if (taxBtn) {
+      taxBtn.addEventListener("click", function () {
+        renderTaxDividendPage();
+      });
+    }
+  }
+
   /* ==================== PWA Service Worker 註冊 ==================== */
   function registerPwaServiceWorker() {
     if ("serviceWorker" in navigator && window.location.protocol.indexOf("http") === 0) {
@@ -6302,6 +7055,7 @@
     applyPreferences();
     initFooterOfficialUrl();
     bindEvents();
+    bindOptimizationAndTaxDividendEvents();
     registerPwaServiceWorker();
     initFirebase();
   }

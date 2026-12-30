@@ -491,11 +491,19 @@
         window.location.hash = "#/login";
       }
       handleRouteChange();
+      if (!state.initialQuotesFetched) {
+        state.initialQuotesFetched = true;
+        refreshLiveCryptoAndFxQuotes(false);
+      }
     } else {
       if (!window.location.hash || window.location.hash === "#/login") {
         window.location.hash = "#/";
       }
       handleRouteChange();
+      if (!state.initialQuotesFetched) {
+        state.initialQuotesFetched = true;
+        refreshLiveCryptoAndFxQuotes(false);
+      }
     }
   }
 
@@ -698,6 +706,10 @@
           return Object.assign({ id: d.id }, d.data());
         });
         renderAll();
+        if (!state.initialQuotesFetched && state.trades.length > 0) {
+          state.initialQuotesFetched = true;
+          refreshLiveCryptoAndFxQuotes(false);
+        }
       })
     );
 
@@ -5033,6 +5045,7 @@
     }
 
     showToast("已載入期末報告全部測試資料（含 2330 / 0050 / MU 與三外幣）！");
+    refreshLiveCryptoAndFxQuotes(false);
   }
 
   async function deleteAccountAndAllData() {
@@ -5904,6 +5917,15 @@
     });
   }
 
+  function parseRocDateToIso(rocStr) {
+    const clean = String(rocStr || "").replace(/\D/g, "");
+    if (clean.length === 7) {
+      const year = Number(clean.slice(0, 3)) + 1911;
+      return year + "-" + clean.slice(3, 5) + "-" + clean.slice(5, 7);
+    }
+    return getTaipeiTodayStr();
+  }
+
   async function refreshLiveCryptoAndFxQuotes(showMessage) {
     let usdTwd = (state.fxRates.USD_TWD && Number(state.fxRates.USD_TWD.rate)) || 32.5;
     try {
@@ -5933,15 +5955,103 @@
     } catch (_) {}
 
     const cryptoSyms = new Set(["BTC", "ETH", "SOL"]);
+    const twSyms = new Set();
+    const usSyms = new Set();
+
     state.trades.forEach(function (tr) {
       const s = String(tr.symbol || "").trim().toUpperCase();
+      if (!s) return;
       if (tr.assetClass === "crypto" || /^(BTC|ETH|SOL|BNB|XRP|ADA|DOGE)$/.test(s)) {
         cryptoSyms.add(s);
+      } else if (tr.market === "US" || tr.currency === "USD") {
+        usSyms.add(s);
+      } else {
+        twSyms.add(s);
       }
     });
 
     let updated = 0;
     const todayStr = getTaipeiTodayStr();
+
+    // 1. 台股即時／最新收盤報價（TWSE OpenAPI + FinMind 櫃買備援）
+    if (twSyms.size > 0) {
+      try {
+        const twRes = await fetch("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL");
+        if (twRes.ok) {
+          const twRows = await twRes.json();
+          if (Array.isArray(twRows)) {
+            twRows.forEach(function (row) {
+              const code = String(row.Code || "").trim().toUpperCase();
+              if (!twSyms.has(code)) return;
+              const closeNum = Number(row.ClosingPrice);
+              if (Number.isFinite(closeNum) && closeNum > 0) {
+                state.marketPrices[code] = {
+                  name: row.Name || SYMBOL_NAMES[code] || code,
+                  close: closeNum,
+                  priceDate: parseRocDateToIso(row.Date),
+                  source: "TWSE OpenAPI"
+                };
+                twSyms.delete(code);
+                updated += 1;
+              }
+            });
+          }
+        }
+      } catch (_) {}
+
+      for (const code of twSyms) {
+        try {
+          const startDate = shiftDateStr(todayStr, -14);
+          const fmRes = await fetch(
+            "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=" +
+              encodeURIComponent(code) +
+              "&start_date=" +
+              startDate
+          );
+          if (!fmRes.ok) continue;
+          const fmJson = await fmRes.json();
+          const rows = Array.isArray(fmJson && fmJson.data) ? fmJson.data : [];
+          const last = rows[rows.length - 1];
+          if (last && Number(last.close) > 0) {
+            state.marketPrices[code] = {
+              name: SYMBOL_NAMES[code] || code,
+              close: Number(last.close),
+              priceDate: String(last.date || todayStr).slice(0, 10),
+              source: "FinMind TW"
+            };
+            updated += 1;
+          }
+        } catch (_) {}
+      }
+    }
+
+    // 2. 美股最新報價（FinMind USStockPrice，USD 計價）
+    for (const sym of usSyms) {
+      try {
+        const startDate = shiftDateStr(todayStr, -14);
+        const usRes = await fetch(
+          "https://api.finmindtrade.com/api/v4/data?dataset=USStockPrice&data_id=" +
+            encodeURIComponent(sym) +
+            "&start_date=" +
+            startDate
+        );
+        if (!usRes.ok) continue;
+        const usJson = await usRes.json();
+        const rows = Array.isArray(usJson && usJson.data) ? usJson.data : [];
+        const last = rows[rows.length - 1];
+        if (last && Number(last.Close) > 0) {
+          state.marketPrices[sym] = {
+            name: SYMBOL_NAMES[sym] || sym,
+            close: Number(last.Close),
+            priceDate: String(last.date || todayStr).slice(0, 10),
+            source: "FinMind US"
+          };
+          updated += 1;
+        }
+      } catch (_) {}
+    }
+
+    // 3. 加密貨幣即時報價（Binance）
     for (const sym of cryptoSyms) {
       try {
         const pair = /USDT$/.test(sym) ? sym : sym + "USDT";
@@ -5966,8 +6076,8 @@
     if (showMessage) {
       showToast(
         updated > 0
-          ? "已即時更新匯率與 " + updated + " 檔加密貨幣最新報價（台股每日 15:30 由排程更新）"
-          : "已更新參考匯率（台股每日 15:30 由排程更新）"
+          ? "已即時更新匯率與 " + updated + " 檔台美股／加密貨幣最新報價"
+          : "已更新參考匯率（USD / JPY / EUR）"
       );
     }
   }

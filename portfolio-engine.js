@@ -1558,6 +1558,78 @@
     };
   }
 
+  /**
+   * 蒙地卡羅 1,000 次資產情境模擬（幾何布朗運動 GBM + Box-Muller 常態抽樣）
+   * 回傳逐年 P10（悲觀）、P50（中位數）、P90（樂觀）整數新台幣序列
+   */
+  function computeMonteCarloSimulation(startAmount, monthlyContribution, annualReturnPct, annualVolPct, years, numPaths) {
+    const startVal = Math.max(0, Math.round(Number(startAmount) || 0));
+    const monthlyAdd = Math.max(0, Math.round(Number(monthlyContribution) || 0));
+    const mu = (Number(annualReturnPct) || 0) / 100;
+    const sigma = Math.max(0.01, (Number(annualVolPct) || 15) / 100);
+    const totalYears = Math.max(1, Math.min(30, Math.round(Number(years) || 10)));
+    const paths = Math.max(100, Math.min(2000, Math.round(Number(numPaths) || 1000)));
+
+    const dt = 1 / 12;
+    const drift = (mu - 0.5 * sigma * sigma) * dt;
+    const volStep = sigma * Math.sqrt(dt);
+
+    const yearlyMatrix = [];
+    for (let y = 0; y <= totalYears; y++) {
+      yearlyMatrix.push(new Array(paths));
+    }
+
+    function nextNormal() {
+      let u1 = 0;
+      let u2 = 0;
+      while (u1 <= 1e-7) u1 = Math.random();
+      u2 = Math.random();
+      return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    }
+
+    for (let p = 0; p < paths; p++) {
+      let val = startVal;
+      yearlyMatrix[0][p] = val;
+      for (let y = 1; y <= totalYears; y++) {
+        for (let m = 0; m < 12; m++) {
+          const z = nextNormal();
+          val = val * Math.exp(drift + volStep * z) + monthlyAdd;
+        }
+        yearlyMatrix[y][p] = Math.max(0, Math.round(val));
+      }
+    }
+
+    const yearLabels = [];
+    const p10Series = [];
+    const p50Series = [];
+    const p90Series = [];
+
+    for (let y = 0; y <= totalYears; y++) {
+      const arr = yearlyMatrix[y].slice().sort(function (a, b) {
+        return a - b;
+      });
+      const idx10 = Math.min(paths - 1, Math.floor(paths * 0.1));
+      const idx50 = Math.min(paths - 1, Math.floor(paths * 0.5));
+      const idx90 = Math.min(paths - 1, Math.floor(paths * 0.9));
+      yearLabels.push("第 " + y + " 年");
+      p10Series.push(arr[idx10]);
+      p50Series.push(arr[idx50]);
+      p90Series.push(arr[idx90]);
+    }
+
+    return {
+      years: totalYears,
+      pathsCount: paths,
+      yearLabels: yearLabels,
+      p10Series: p10Series,
+      p50Series: p50Series,
+      p90Series: p90Series,
+      endP10: p10Series[totalYears],
+      endP50: p50Series[totalYears],
+      endP90: p90Series[totalYears]
+    };
+  }
+
   return {
     CURRENCY_SCALE: CURRENCY_SCALE,
     DEFAULT_FX_RATES: DEFAULT_FX_RATES,
@@ -1572,6 +1644,7 @@
     computeXirr: computeXirr,
     computePortfolio: computePortfolio,
     computeInstallmentPlan: computeInstallmentPlan,
+    computeMonteCarloSimulation: computeMonteCarloSimulation,
     computeAssetAllocation: computeAssetAllocation,
     computeBudgetStatus: computeBudgetStatus,
     computeGoalProgress: computeGoalProgress,

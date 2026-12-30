@@ -2977,6 +2977,90 @@
     }
 
     renderInvestmentSimulationPreview(model);
+    if (state.route === "/insights") {
+      renderMonteCarloSection(model);
+    }
+  }
+
+  function renderMonteCarloSection(passedModel) {
+    const model = passedModel || getDerivedModel();
+    const chartEl = document.getElementById("chart-monte-carlo");
+    if (!chartEl || typeof Engine.computeMonteCarloSimulation !== "function") return;
+
+    const years = Number((document.getElementById("mc-years") || {}).value) || 10;
+    const monthly = Number((document.getElementById("mc-monthly") || {}).value) || 0;
+    const retPct = Number((document.getElementById("mc-ret") || {}).value) || 6;
+    const volPct = Number((document.getElementById("mc-vol") || {}).value) || 15;
+
+    const sim = Engine.computeMonteCarloSimulation(
+      model.allocation.netWorthTwd,
+      monthly,
+      retPct,
+      volPct,
+      years,
+      1000
+    );
+
+    const p10El = document.getElementById("mc-val-p10");
+    const p50El = document.getElementById("mc-val-p50");
+    const p90El = document.getElementById("mc-val-p90");
+    if (p10El) p10El.textContent = formatTwd(sim.endP10, false);
+    if (p50El) p50El.textContent = formatTwd(sim.endP50, false);
+    if (p90El) p90El.textContent = formatTwd(sim.endP90, false);
+
+    const chart = getOrCreateChart("chart-monte-carlo");
+    if (!chart) return;
+    const textColor = getChartTextColor();
+
+    chart.setOption({
+      tooltip: { trigger: "axis" },
+      legend: {
+        data: ["樂觀情境 P90", "中位數 P50", "悲觀情境 P10"],
+        textStyle: { color: textColor }
+      },
+      grid: { left: 68, right: 24, top: 42, bottom: 32 },
+      xAxis: {
+        type: "category",
+        data: sim.yearLabels,
+        axisLabel: { color: textColor }
+      },
+      yAxis: {
+        type: "value",
+        axisLabel: {
+          color: textColor,
+          formatter: function (v) {
+            return v >= 10000 ? Math.round(v / 10000) + "萬" : v;
+          }
+        }
+      },
+      series: [
+        {
+          name: "樂觀情境 P90",
+          type: "line",
+          smooth: true,
+          data: sim.p90Series,
+          lineStyle: { width: 2.5, color: "#15803d" },
+          itemStyle: { color: "#15803d" },
+          areaStyle: { color: "rgba(21, 128, 61, 0.08)" }
+        },
+        {
+          name: "中位數 P50",
+          type: "line",
+          smooth: true,
+          data: sim.p50Series,
+          lineStyle: { width: 3, color: "#0f766e" },
+          itemStyle: { color: "#0f766e" }
+        },
+        {
+          name: "悲觀情境 P10",
+          type: "line",
+          smooth: true,
+          data: sim.p10Series,
+          lineStyle: { width: 2, type: "dashed", color: "#be123c" },
+          itemStyle: { color: "#be123c" }
+        }
+      ]
+    });
   }
 
   function renderInvestmentSimulationPreview(passedModel) {
@@ -5838,6 +5922,22 @@
       document.getElementById(id).addEventListener("input", function () {
         renderInvestmentSimulationPreview();
       });
+    });
+
+    const mcBtn = document.getElementById("mc-btn-run");
+    if (mcBtn) {
+      mcBtn.addEventListener("click", function () {
+        renderMonteCarloSection(getDerivedModel());
+        showToast("已完成 1,000 次蒙地卡羅隨機情境模擬");
+      });
+    }
+    ["mc-years", "mc-monthly", "mc-ret", "mc-vol"].forEach(function (id) {
+      const node = document.getElementById(id);
+      if (node) {
+        node.addEventListener("input", function () {
+          renderMonteCarloSection(getDerivedModel());
+        });
+      }
     });
 
     ["proj-start-nw", "proj-monthly-save", "proj-rate", "proj-inflation", "proj-years"].forEach(

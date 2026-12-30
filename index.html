@@ -8,7 +8,7 @@
   <title>WealthNote｜個人資產與財務管理系統</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css?v=2026123004">
+  <link rel="stylesheet" href="style.css?v=2026123006">
 </head>
 <body>
   <a href="#main-content" class="skip-link">跳至主要內容</a>
@@ -835,6 +835,55 @@
             <div id="sim-allocation-preview" class="stack-sm"></div>
           </div>
         </div>
+
+        <!-- 蒙地卡羅 1,000 次資產情境模擬 -->
+        <div id="monte-carlo-card" class="card" style="margin-top:16px;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">蒙地卡羅 1,000 次資產情境模擬（隨機壓力測試）</h2>
+              <p class="muted-note">以目前淨資產為起點，透過 1,000 次常態隨機波動路徑推估未來 P10（悲觀）、P50（中位）、P90（樂觀）資產區間</p>
+            </div>
+            <button id="mc-btn-run" type="button" class="btn btn-primary">重新模擬 1,000 次</button>
+          </div>
+
+          <div class="two-col-grid" style="margin-bottom:14px;">
+            <div class="form-row-2">
+              <div class="form-field">
+                <label for="mc-years" class="form-label">模擬年數（1–30 年）</label>
+                <input id="mc-years" type="number" min="1" max="30" value="10" class="form-input">
+              </div>
+              <div class="form-field">
+                <label for="mc-monthly" class="form-label">每月定期投入（TWD）</label>
+                <input id="mc-monthly" type="number" min="0" step="1000" value="15000" class="form-input">
+              </div>
+              <div class="form-field">
+                <label for="mc-ret" class="form-label">預期年化報酬率（%）</label>
+                <input id="mc-ret" type="number" min="0" max="25" step="0.5" value="6" class="form-input">
+              </div>
+              <div class="form-field">
+                <label for="mc-vol" class="form-label">年化波動率假設（%）</label>
+                <input id="mc-vol" type="number" min="1" max="60" step="1" value="15" class="form-input">
+              </div>
+            </div>
+
+            <div class="monthly-tri">
+              <div class="mini-stat">
+                <span class="mini-stat-label">悲觀情境 P10</span>
+                <strong id="mc-val-p10" class="mini-stat-val">NT$ 0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">中位數情境 P50</span>
+                <strong id="mc-val-p50" class="mini-stat-val">NT$ 0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">樂觀情境 P90</span>
+                <strong id="mc-val-p90" class="mini-stat-val">NT$ 0</strong>
+              </div>
+            </div>
+          </div>
+
+          <div id="chart-monte-carlo" class="chart-box" role="img" aria-label="蒙地卡羅 1,000 次資產情境模擬區間圖"></div>
+        </div>
       </section>
 
       <!-- ==================== 11. 未來財務複利試算 (#/projection) ==================== -->
@@ -1654,8 +1703,8 @@
   <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-app-check-compat.js"></script>
-  <script src="firebase-config.js?v=2026123005"></script>
-  <script src="portfolio-engine.js?v=2026123005"></script>
-  <script src="app.js?v=2026123005"></script>
+  <script src="firebase-config.js?v=2026123006"></script>
+  <script src="portfolio-engine.js?v=2026123006"></script>
+  <script src="app.js?v=2026123006"></script>
 </body>
 </html>

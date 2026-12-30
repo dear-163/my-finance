@@ -181,6 +181,12 @@
     return ny + "-" + nm;
   }
 
+  function shiftDateStr(yyyyMmDd, deltaDays) {
+    const parts = String(yyyyMmDd || "").slice(0, 10).split("-");
+    const d = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]) + deltaDays));
+    return d.toISOString().slice(0, 10);
+  }
+
   function genId(prefix) {
     return (
       prefix +
@@ -2180,7 +2186,10 @@
         p.holdings.forEach(function (h) {
           const quoteCellChildren = [
             el("div", {
-              textContent: h.closePrice > 0 ? h.closePrice.toLocaleString("zh-TW") + " 元" : "--"
+              textContent:
+                h.closePrice > 0
+                  ? h.closePrice.toLocaleString("zh-TW") + (h.currency === "USD" ? " USD" : " 元")
+                  : "--"
             }),
             el("div", {
               className: "tx-meta",
@@ -2213,6 +2222,8 @@
                       ? "加密貨幣"
                       : h.assetClass === "etf"
                       ? "ETF"
+                      : h.currency === "USD"
+                      ? "美股"
                       : "台股個股"
                 })
               ]),

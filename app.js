@@ -3243,22 +3243,74 @@
       return;
     }
 
-    // 台股／ETF：優先從已同步之 Firestore marketPrices 讀取收盤價（確保零 CORS 問題與 N4 來源標示）
-    state.marketMonitor.marketType = "tw";
+    // 台股／美股：透過 FinMind OpenAPI 取得近 180 天日 K 線與技術指標（支援 0050、2330、MU 等）
+    const isUsStock = /^[A-Z]{1,6}$/.test(sym) && !isCrypto && !isFx;
+    state.marketMonitor.marketType = isUsStock ? "us" : "tw";
+    state.marketMonitor.sourceLabel =
+      (isUsStock ? "FinMind 美股日線（" : "FinMind 台股日線（") + sym + "）";
+    state.marketMonitor.interval = "1d";
+    setMarketLiveBadge("載入日線 K 棒中…", false);
+
+    try {
+      const startDate = shiftDateStr(getTaipeiTodayStr(), -210);
+      const dataset = isUsStock ? "USStockPrice" : "TaiwanStockPrice";
+      const res = await fetch(
+        "https://api.finmindtrade.com/api/v4/data?dataset=" +
+          dataset +
+          "&data_id=" +
+          encodeURIComponent(sym) +
+          "&start_date=" +
+          startDate
+      );
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const json = await res.json();
+      const rows = Array.isArray(json && json.data) ? json.data : [];
+      if (rows.length > 0) {
+        const klines = rows
+          .map(function (r) {
+            const open = Number(isUsStock ? r.Open : r.open);
+            const high = Number(isUsStock ? r.High : r.max);
+            const low = Number(isUsStock ? r.Low : r.min);
+            const close = Number(isUsStock ? r.Close : r.close);
+            const vol = Number(isUsStock ? r.Volume : r.Trading_Volume) || 0;
+            const timeMs = Date.parse(String(r.date || "").slice(0, 10) + "T00:00:00Z");
+            return { timeMs: timeMs, open: open, high: high, low: low, close: close, volume: vol };
+          })
+          .filter(function (k) {
+            return Number.isFinite(k.timeMs) && k.close > 0;
+          });
+
+        if (klines.length > 0) {
+          const last = klines[klines.length - 1];
+          const first = klines[0];
+          state.marketMonitor.klines = klines;
+          state.marketMonitor.latestPriceUsd = isUsStock ? last.close : 0;
+          state.marketMonitor.latestPriceTwd = isUsStock
+            ? Math.round(last.close * usdTwdRate)
+            : last.close;
+          state.marketMonitor.changePct =
+            first.open > 0 ? ((last.close - first.open) / first.open) * 100 : 0;
+          state.marketMonitor.quoteTimeStr = String(rows[rows.length - 1].date || "").slice(0, 10);
+          setMarketLiveBadge("日線 K 棒已更新", true);
+          if (applyBtn) {
+            applyBtn.dataset.applySym = sym;
+            applyBtn.hidden = true;
+          }
+          renderMarketView();
+          return;
+        }
+      }
+    } catch (_) {}
+
     const mp = state.marketPrices[sym];
     if (mp && Number(mp.close) > 0) {
-      state.marketMonitor.sourceLabel = (mp.source || "TWSE/TPEx") + "（" + sym + "）";
       state.marketMonitor.latestPriceTwd = Number(mp.close);
       state.marketMonitor.quoteTimeStr = mp.priceDate || "--";
-      setMarketLiveBadge("雲端每日收盤價", true);
+      setMarketLiveBadge("每日收盤價", true);
       renderMarketFxOrStockSummary(sym + " " + (mp.name || ""), formatTwd(mp.close, false));
     } else {
-      state.marketMonitor.sourceLabel = "台股／ETF（" + sym + "）";
-      setMarketLiveBadge("尚無該檔雲端報價", false);
-      renderMarketFxOrStockSummary(
-        sym,
-        "尚無雲端收盤價（請先於投資組合新增該標的並觸發每日 15:30 收盤價同步）"
-      );
+      setMarketLiveBadge("查無該檔報價", false);
+      renderMarketFxOrStockSummary(sym, "查無該檔即時或日線報價，請確認代號是否正確");
     }
   }
 
@@ -3338,11 +3390,13 @@
 
     document.getElementById("market-source-label").textContent = "資料來源：" + mm.sourceLabel;
     document.getElementById("market-quote-price").textContent =
-      "US$ " +
-      mm.latestPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 }) +
-      "（≈ " +
-      formatTwd(mm.latestPriceTwd, false) +
-      "）";
+      mm.marketType === "tw"
+        ? "NT$ " + Number(mm.latestPriceTwd || 0).toLocaleString("zh-TW", { maximumFractionDigits: 2 })
+        : "US$ " +
+          mm.latestPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 }) +
+          "（≈ " +
+          formatTwd(mm.latestPriceTwd, false) +
+          "）";
     const chgEl = document.getElementById("market-quote-change");
     chgEl.textContent = "區間漲跌 " + formatPct(mm.changePct, true);
     chgEl.className = "delta-badge " + (mm.changePct > 0 ? "is-pos" : mm.changePct < 0 ? "is-neg" : "");

@@ -3386,7 +3386,12 @@
 
   function renderMarketView() {
     const mm = state.marketMonitor;
-    if (mm.marketType !== "crypto" || mm.klines.length === 0) return;
+    if (
+      (mm.marketType !== "crypto" && mm.marketType !== "tw" && mm.marketType !== "us") ||
+      mm.klines.length === 0
+    ) {
+      return;
+    }
 
     document.getElementById("market-source-label").textContent = "資料來源：" + mm.sourceLabel;
     document.getElementById("market-quote-price").textContent =

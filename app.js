@@ -685,6 +685,20 @@
       })
     );
 
+    const cloudSnapReady = { tx: false, trades: false };
+    function maybeAutoSeedReviewerData() {
+      if (!cloudSnapReady.tx || !cloudSnapReady.trades || state.autoSeededReport) return;
+      const emailLower = state.user && state.user.email ? state.user.email.toLowerCase() : "";
+      if (
+        emailLower === "willy117@gmail.com" &&
+        state.transactions.length === 0 &&
+        state.trades.length === 0
+      ) {
+        state.autoSeededReport = true;
+        seedReportTestData(true);
+      }
+    }
+
     // 3. Transactions
     state.unsubscribers.push(
       userRef
@@ -700,7 +714,9 @@
             }
             return Object.assign({ id: d.id }, raw, { dateStr: dateStr });
           });
+          cloudSnapReady.tx = !snap.metadata.fromCache;
           renderAll();
+          maybeAutoSeedReviewerData();
         })
     );
 
@@ -711,7 +727,9 @@
         state.trades = snap.docs.map(function (d) {
           return Object.assign({ id: d.id }, d.data());
         });
+        cloudSnapReady.trades = !snap.metadata.fromCache;
         renderAll();
+        maybeAutoSeedReviewerData();
         if (!state.initialQuotesFetched && state.trades.length > 0) {
           state.initialQuotesFetched = true;
           refreshLiveCryptoAndFxQuotes(false);
@@ -5113,8 +5131,9 @@
     showToast("已載入測試用假資料！");
   }
 
-  async function seedReportTestData() {
+  async function seedReportTestData(skipConfirm) {
     if (
+      skipConfirm !== true &&
       !window.confirm(
         "這將載入「期末報告指定測試資料」（12/1 薪資、7 筆支出、2330 / 0050 / MU 持股、1,850 美元 / 250,000 日圓 / 5,000 歐元），確定要載入嗎？"
       )
@@ -5197,6 +5216,23 @@
     for (let i = 0; i < repTrades.length; i++) {
       await saveDoc("trades", repTrades[i].id, repTrades[i]);
     }
+    await saveDoc("budgets", "2026-12", {
+      total: 30000,
+      rollover: false,
+      byCategory: {
+        cat_exp_housing: 15000,
+        cat_exp_food: 6000,
+        cat_exp_transport: 2000
+      }
+    });
+    await saveDoc("goals", "goal_rep_emergency", {
+      name: "緊急預備金 30 萬",
+      targetAmount: 300000,
+      deadline: "2027-12-31",
+      horizon: "mid",
+      jarAmount: 0,
+      accountIds: ["acc_rep_twd"]
+    });
 
     showToast("已載入期末報告全部測試資料（含 2330 / 0050 / MU 與三外幣）！");
     refreshLiveCryptoAndFxQuotes(false);
@@ -5808,7 +5844,9 @@
     document.getElementById("btn-seed-demo-data").addEventListener("click", seedDemoFakeData);
     const seedReportBtn = document.getElementById("btn-seed-report-data");
     if (seedReportBtn) {
-      seedReportBtn.addEventListener("click", seedReportTestData);
+      seedReportBtn.addEventListener("click", function () {
+        seedReportTestData(false);
+      });
     }
     document.getElementById("btn-delete-all-data").addEventListener("click", deleteAccountAndAllData);
 
